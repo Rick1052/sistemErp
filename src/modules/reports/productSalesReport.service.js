@@ -47,67 +47,63 @@ function round2(val) {
   return Math.round(toNumber(val) * 100) / 100;
 }
 
-function saleCostCenterSql(filters, alias = 's') {
+/**
+ * REGRA ÚNICA DE "QUANTIDADE VENDIDA" — vale para todos os relatórios.
+ *
+ * Fonte: SaleItem.quantity, pela data do pedido (s.date), excluindo pedidos
+ * cancelados. É a mesma base de onde sai o faturamento (si.total), então
+ * quantidade, receita e custo sempre fecham entre si.
+ *
+ * NÃO usar StockMovement para medir venda. Ele mede saída de estoque, que é
+ * outra coisa:
+ *  - refaturar um pedido gera um novo OUT sem descontar o IN do estorno, então
+ *    o mesmo pedido é contado 2, 3, 4 vezes;
+ *  - pedido ainda não faturado não tem OUT e some da contagem;
+ *  - baixa manual de estoque entra como se fosse venda.
+ * StockMovement continua correto onde ele é o assunto: getStockMovement.
+ */
+function saleItemWhereSql(companyId, { start, end, filters = {} }) {
+  const parts = [
+    Prisma.sql`s."companyId" = ${companyId}`,
+    Prisma.sql`s.date >= ${start}`,
+    Prisma.sql`s.date <= ${end}`,
+    Prisma.sql`UPPER(ss.name) NOT LIKE '%CANCELAD%'`,
+  ];
+
   const scope = filters.costCenterScope || {};
-  if (!Object.hasOwn(scope, 'costCenterId')) return Prisma.empty;
-  if (scope.costCenterId === null) {
-    return Prisma.sql`AND ${Prisma.raw(alias)}."costCenterId" IS NULL`;
+  if (Object.hasOwn(scope, 'costCenterId')) {
+    if (scope.costCenterId === null) parts.push(Prisma.sql`s."costCenterId" IS NULL`);
+    else if (typeof scope.costCenterId === 'object') parts.push(Prisma.sql`s."costCenterId" IS NOT NULL`);
+    else parts.push(Prisma.sql`s."costCenterId" = ${scope.costCenterId}`);
   }
-  if (typeof scope.costCenterId === 'object') {
-    return Prisma.sql`AND ${Prisma.raw(alias)}."costCenterId" IS NOT NULL`;
-  }
-  return Prisma.sql`AND ${Prisma.raw(alias)}."costCenterId" = ${scope.costCenterId}`;
+
+  if (filters.productId) parts.push(Prisma.sql`p.id = ${filters.productId}`);
+  if (filters.categoryId) parts.push(Prisma.sql`p."categoryId" = ${filters.categoryId}`);
+
+  return Prisma.join(parts, ' AND ');
 }
 
-// Quantidades deste relatório já eram calculadas por StockMovement. Para manter
-// exatamente essa regra, o filtro novo associa a movimentação ao pedido pelo
-// documentRef/código usado na geração do estoque, sem trocar a fonte do cálculo.
-function stockMovementCostCenterSql(filters, alias = 'sm') {
-  const scope = filters.costCenterScope || {};
-  if (!Object.hasOwn(scope, 'costCenterId')) return Prisma.empty;
-
-  let predicate;
-  if (scope.costCenterId === null) {
-    predicate = Prisma.sql`cost_sale."costCenterId" IS NULL`;
-  } else if (typeof scope.costCenterId === 'object') {
-    predicate = Prisma.sql`cost_sale."costCenterId" IS NOT NULL`;
-  } else {
-    predicate = Prisma.sql`cost_sale."costCenterId" = ${scope.costCenterId}`;
-  }
-
-  return Prisma.sql`
-    AND EXISTS (
-      SELECT 1
-      FROM "Sale" cost_sale
-      WHERE cost_sale."companyId" = ${Prisma.raw(alias)}."companyId"
-        AND cost_sale.cod::text = ${Prisma.raw(alias)}."documentRef"
-        AND ${predicate}
-    )
-  `;
-}
+/** Custo unitário de referência do produto: custo médio, com fallback no de compra */
+const unitCostSql = Prisma.sql`COALESCE(NULLIF(p."averageCost", 0), p."costPrice", 0)`;
 
 export const productSalesReportService = {
   resolveDateRange,
 
   async getSummary(companyId, filters) {
     const { start, end } = resolveDateRange(filters);
-    const productFilter = buildProductFilter(companyId, filters.productId, filters.categoryId);
+    const whereSql = saleItemWhereSql(companyId, { start, end, filters });
 
     const [summaryRow] = await prisma.$queryRaw`
       SELECT
         COUNT(DISTINCT s.id)::int AS "totalSales",
         COALESCE(SUM(si.quantity), 0)::int AS "totalProductsSold",
         COALESCE(SUM(si.total), 0)::float AS "totalRevenue",
-        COALESCE(SUM(si.quantity * COALESCE(NULLIF(p."averageCost", 0), p."costPrice", 0)), 0)::float AS "totalCost"
+        COALESCE(SUM(si.quantity * ${unitCostSql}), 0)::float AS "totalCost"
       FROM "SaleItem" si
       INNER JOIN "Sale" s ON s.id = si."saleId"
+      INNER JOIN "SaleStatus" ss ON ss.id = s."statusId"
       INNER JOIN "Product" p ON p.id = si."productId"
-      WHERE s."companyId" = ${companyId}
-        AND s.date >= ${start}
-        AND s.date <= ${end}
-        ${saleCostCenterSql(filters)}
-        ${filters.productId ? Prisma.sql`AND p.id = ${filters.productId}` : Prisma.empty}
-        ${filters.categoryId ? Prisma.sql`AND p."categoryId" = ${filters.categoryId}` : Prisma.empty}
+      WHERE ${whereSql}
     `;
 
     const totalRevenue = round2(summaryRow?.totalRevenue);
@@ -127,6 +123,7 @@ export const productSalesReportService = {
 
   async getCharts(companyId, filters) {
     const { start, end } = resolveDateRange(filters);
+    const whereSql = saleItemWhereSql(companyId, { start, end, filters });
 
     const revenueByMonth = await prisma.$queryRaw`
       SELECT
@@ -134,32 +131,25 @@ export const productSalesReportService = {
         COALESCE(SUM(si.total), 0)::float AS revenue
       FROM "SaleItem" si
       INNER JOIN "Sale" s ON s.id = si."saleId"
+      INNER JOIN "SaleStatus" ss ON ss.id = s."statusId"
       INNER JOIN "Product" p ON p.id = si."productId"
-      WHERE s."companyId" = ${companyId}
-        AND s.date >= ${start}
-        AND s.date <= ${end}
-        ${saleCostCenterSql(filters)}
-        ${filters.productId ? Prisma.sql`AND p.id = ${filters.productId}` : Prisma.empty}
-        ${filters.categoryId ? Prisma.sql`AND p."categoryId" = ${filters.categoryId}` : Prisma.empty}
+      WHERE ${whereSql}
       GROUP BY DATE_TRUNC('month', s.date)
       ORDER BY period ASC
     `;
-
-    const productFilter = buildProductFilter(companyId, filters.productId, filters.categoryId);
 
     const quantityByProduct = await prisma.$queryRaw`
       SELECT
         p.id AS "productId",
         p.description AS product,
-        COALESCE(SUM(sm.quantity), 0)::int AS quantity
-      FROM "StockMovement" sm
-      INNER JOIN "Product" p ON p.id = sm."productId"
-      WHERE ${productFilter}
-        AND sm.type = 'OUT'
-        AND sm."createdAt" >= ${start}
-        AND sm."createdAt" <= ${end}
-        ${stockMovementCostCenterSql(filters)}
+        COALESCE(SUM(si.quantity), 0)::int AS quantity
+      FROM "SaleItem" si
+      INNER JOIN "Sale" s ON s.id = si."saleId"
+      INNER JOIN "SaleStatus" ss ON ss.id = s."statusId"
+      INNER JOIN "Product" p ON p.id = si."productId"
+      WHERE ${whereSql}
       GROUP BY p.id, p.description
+      HAVING COALESCE(SUM(si.quantity), 0) > 0
       ORDER BY quantity DESC
       LIMIT 10
     `;
@@ -169,19 +159,15 @@ export const productSalesReportService = {
         p.id AS "productId",
         p.description AS product,
         COALESCE(SUM(si.total), 0)::float AS revenue,
-        COALESCE(SUM(si.quantity * COALESCE(NULLIF(p."averageCost", 0), p."costPrice", 0)), 0)::float AS cost
+        COALESCE(SUM(si.quantity * ${unitCostSql}), 0)::float AS cost
       FROM "SaleItem" si
       INNER JOIN "Sale" s ON s.id = si."saleId"
+      INNER JOIN "SaleStatus" ss ON ss.id = s."statusId"
       INNER JOIN "Product" p ON p.id = si."productId"
-      WHERE s."companyId" = ${companyId}
-        AND s.date >= ${start}
-        AND s.date <= ${end}
-        ${saleCostCenterSql(filters)}
-        ${filters.productId ? Prisma.sql`AND p.id = ${filters.productId}` : Prisma.empty}
-        ${filters.categoryId ? Prisma.sql`AND p."categoryId" = ${filters.categoryId}` : Prisma.empty}
+      WHERE ${whereSql}
       GROUP BY p.id, p.description
       HAVING COALESCE(SUM(si.total), 0) > 0
-      ORDER BY (COALESCE(SUM(si.total), 0) - COALESCE(SUM(si.quantity * COALESCE(NULLIF(p."averageCost", 0), p."costPrice", 0)), 0)) DESC
+      ORDER BY (COALESCE(SUM(si.total), 0) - COALESCE(SUM(si.quantity * ${unitCostSql}), 0)) DESC
       LIMIT 10
     `;
 
@@ -206,54 +192,37 @@ export const productSalesReportService = {
   async getSalesByProduct(companyId, filters, { page = 1, limit = 20 }) {
     const { start, end } = resolveDateRange(filters);
     const offset = (page - 1) * limit;
-    const productFilter = buildProductFilter(companyId, filters.productId, filters.categoryId);
+    const whereSql = saleItemWhereSql(companyId, { start, end, filters });
 
     const [countRow] = await prisma.$queryRaw`
-      SELECT COUNT(*)::int AS total FROM (
-        SELECT p.id
-        FROM "Product" p
-        LEFT JOIN "StockMovement" sm ON sm."productId" = p.id AND sm."companyId" = p."companyId"
-          AND sm.type = 'OUT' AND sm."createdAt" >= ${start} AND sm."createdAt" <= ${end}
-          ${stockMovementCostCenterSql(filters)}
-        LEFT JOIN "SaleItem" si ON si."productId" = p.id
-        LEFT JOIN "Sale" s ON s.id = si."saleId" AND s."companyId" = ${companyId}
-          AND s.date >= ${start} AND s.date <= ${end}
-          ${saleCostCenterSql(filters)}
-        WHERE ${productFilter}
-        GROUP BY p.id
-        HAVING COALESCE(SUM(sm.quantity), 0) > 0 OR COALESCE(SUM(si.total), 0) > 0
-      ) sub
+      SELECT COUNT(DISTINCT p.id)::int AS total
+      FROM "SaleItem" si
+      INNER JOIN "Sale" s ON s.id = si."saleId"
+      INNER JOIN "SaleStatus" ss ON ss.id = s."statusId"
+      INNER JOIN "Product" p ON p.id = si."productId"
+      WHERE ${whereSql}
     `;
 
+    // Quantidade, faturamento e custo saem das MESMAS linhas: o lucro fecha e o
+    // valor médio é o preço realmente praticado (faturamento / unidades), não a
+    // média do preço de tabela gravado no item.
     const rows = await prisma.$queryRaw`
       SELECT
         p.id AS "productId",
         p.description AS product,
-        COALESCE(out_data.quantity, 0)::int AS "quantitySold",
-        COALESCE(NULLIF(p."averageCost", 0), p."costPrice", 0)::float AS "averageUnitCost",
-        COALESCE(sale_data."avgSalePrice", 0)::float AS "averageSalePrice",
-        COALESCE(sale_data.revenue, 0)::float AS "totalRevenue"
-      FROM "Product" p
-      LEFT JOIN LATERAL (
-        SELECT COALESCE(SUM(sm.quantity), 0) AS quantity
-        FROM "StockMovement" sm
-        WHERE sm."productId" = p.id AND sm."companyId" = p."companyId"
-          AND sm.type = 'OUT' AND sm."createdAt" >= ${start} AND sm."createdAt" <= ${end}
-          ${stockMovementCostCenterSql(filters)}
-      ) out_data ON true
-      LEFT JOIN LATERAL (
-        SELECT
-          COALESCE(AVG(si."unitPrice"), 0) AS "avgSalePrice",
-          COALESCE(SUM(si.total), 0) AS revenue
-        FROM "SaleItem" si
-        INNER JOIN "Sale" s ON s.id = si."saleId"
-        WHERE si."productId" = p.id AND s."companyId" = ${companyId}
-          AND s.date >= ${start} AND s.date <= ${end}
-          ${saleCostCenterSql(filters)}
-      ) sale_data ON true
-      WHERE ${productFilter}
-        AND (COALESCE(out_data.quantity, 0) > 0 OR COALESCE(sale_data.revenue, 0) > 0)
-      ORDER BY COALESCE(out_data.quantity, 0) DESC
+        COALESCE(SUM(si.quantity), 0)::int AS "quantitySold",
+        ${unitCostSql}::float AS "averageUnitCost",
+        CASE WHEN SUM(si.quantity) > 0
+             THEN SUM(si.total) / SUM(si.quantity)
+             ELSE 0 END::float AS "averageSalePrice",
+        COALESCE(SUM(si.total), 0)::float AS "totalRevenue"
+      FROM "SaleItem" si
+      INNER JOIN "Sale" s ON s.id = si."saleId"
+      INNER JOIN "SaleStatus" ss ON ss.id = s."statusId"
+      INNER JOIN "Product" p ON p.id = si."productId"
+      WHERE ${whereSql}
+      GROUP BY p.id, p.description, p."averageCost", p."costPrice"
+      ORDER BY SUM(si.quantity) DESC
       LIMIT ${limit} OFFSET ${offset}
     `;
 
@@ -276,27 +245,14 @@ export const productSalesReportService = {
 
     const [grandTotalsRow] = await prisma.$queryRaw`
       SELECT
-        COALESCE(SUM(out_data.quantity), 0)::int AS "quantitySold",
-        COALESCE(SUM(out_data.quantity * COALESCE(NULLIF(p."averageCost", 0), p."costPrice", 0)), 0)::float AS "totalCost",
-        COALESCE(SUM(sale_data.revenue), 0)::float AS "totalRevenue"
-      FROM "Product" p
-      LEFT JOIN LATERAL (
-        SELECT COALESCE(SUM(sm.quantity), 0) AS quantity
-        FROM "StockMovement" sm
-        WHERE sm."productId" = p.id AND sm."companyId" = p."companyId"
-          AND sm.type = 'OUT' AND sm."createdAt" >= ${start} AND sm."createdAt" <= ${end}
-          ${stockMovementCostCenterSql(filters)}
-      ) out_data ON true
-      LEFT JOIN LATERAL (
-        SELECT COALESCE(SUM(si.total), 0) AS revenue
-        FROM "SaleItem" si
-        INNER JOIN "Sale" s ON s.id = si."saleId"
-        WHERE si."productId" = p.id AND s."companyId" = ${companyId}
-          AND s.date >= ${start} AND s.date <= ${end}
-          ${saleCostCenterSql(filters)}
-      ) sale_data ON true
-      WHERE ${productFilter}
-        AND (COALESCE(out_data.quantity, 0) > 0 OR COALESCE(sale_data.revenue, 0) > 0)
+        COALESCE(SUM(si.quantity), 0)::int AS "quantitySold",
+        COALESCE(SUM(si.quantity * ${unitCostSql}), 0)::float AS "totalCost",
+        COALESCE(SUM(si.total), 0)::float AS "totalRevenue"
+      FROM "SaleItem" si
+      INNER JOIN "Sale" s ON s.id = si."saleId"
+      INNER JOIN "SaleStatus" ss ON ss.id = s."statusId"
+      INNER JOIN "Product" p ON p.id = si."productId"
+      WHERE ${whereSql}
     `;
 
     const grandTotals = {
@@ -421,16 +377,12 @@ export const productSalesReportService = {
         DATE_TRUNC(${Prisma.raw(`'${unit}'`)}, s.date) AS "sortDate",
         COALESCE(SUM(si.quantity), 0)::int AS "quantitySold",
         COALESCE(SUM(si.total), 0)::float AS revenue,
-        COALESCE(SUM(si.quantity * COALESCE(NULLIF(p."averageCost", 0), p."costPrice", 0)), 0)::float AS cost
+        COALESCE(SUM(si.quantity * ${unitCostSql}), 0)::float AS cost
       FROM "SaleItem" si
       INNER JOIN "Sale" s ON s.id = si."saleId"
+      INNER JOIN "SaleStatus" ss ON ss.id = s."statusId"
       INNER JOIN "Product" p ON p.id = si."productId"
-      WHERE s."companyId" = ${companyId}
-        AND s.date >= ${start}
-        AND s.date <= ${end}
-        ${saleCostCenterSql(filters)}
-        ${filters.productId ? Prisma.sql`AND p.id = ${filters.productId}` : Prisma.empty}
-        ${filters.categoryId ? Prisma.sql`AND p."categoryId" = ${filters.categoryId}` : Prisma.empty}
+      WHERE ${saleItemWhereSql(companyId, { start, end, filters })}
       GROUP BY DATE_TRUNC(${Prisma.raw(`'${unit}'`)}, s.date)
       ORDER BY "sortDate" ASC
     `;

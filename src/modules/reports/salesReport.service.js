@@ -40,6 +40,15 @@ function round2(val) {
   return Math.round(toNumber(val) * 100) / 100;
 }
 
+/**
+ * Unidades vendidas do pedido. Somar SaleItem por JOIN aqui multiplicaria os
+ * totais do próprio pedido (fan-out), então a quantidade entra como subconsulta.
+ * Mesma regra dos demais relatórios: unidades do item, não número de linhas.
+ */
+const itemQuantitySql = Prisma.sql`(
+  SELECT COALESCE(SUM(si.quantity), 0) FROM "SaleItem" si WHERE si."saleId" = s.id
+)`;
+
 function buildSaleFilters(companyId, { start, end, statusId, clientId, costCenterScope = {} }) {
   const parts = [
     Prisma.sql`s."companyId" = ${companyId}`,
@@ -73,7 +82,8 @@ export const salesReportService = {
         COALESCE(SUM(s.total), 0)::float AS "totalAmount",
         COALESCE(SUM(s.discount), 0)::float AS "totalDiscount",
         COALESCE(SUM(s.freight), 0)::float AS "totalFreight",
-        COALESCE(SUM(s.subtotal), 0)::float AS "totalSubtotal"
+        COALESCE(SUM(s.subtotal), 0)::float AS "totalSubtotal",
+        COALESCE(SUM(${itemQuantitySql}), 0)::int AS "totalProductsSold"
       FROM "Sale" s
       INNER JOIN "SaleStatus" ss ON ss.id = s."statusId"
       WHERE ${whereSql}
@@ -85,6 +95,7 @@ export const salesReportService = {
     return {
       totalSales,
       totalAmount,
+      totalProductsSold: toNumber(row?.totalProductsSold),
       totalSubtotal: round2(row?.totalSubtotal),
       totalDiscount: round2(row?.totalDiscount),
       totalFreight: round2(row?.totalFreight),
@@ -183,7 +194,8 @@ export const salesReportService = {
         ss.color AS "statusColor",
         pm.name AS "paymentMethodName",
         cc.name AS "costCenterName",
-        COUNT(si.id)::int AS "itemsCount"
+        COUNT(si.id)::int AS "itemsCount",
+        COALESCE(SUM(si.quantity), 0)::int AS "quantitySold"
       FROM "Sale" s
       INNER JOIN "SaleStatus" ss ON ss.id = s."statusId"
       INNER JOIN "Client" c ON c.id = s."clientId"
@@ -202,7 +214,8 @@ export const salesReportService = {
         COALESCE(SUM(s.subtotal), 0)::float AS subtotal,
         COALESCE(SUM(s.discount), 0)::float AS discount,
         COALESCE(SUM(s.freight), 0)::float AS freight,
-        COALESCE(SUM(s.total), 0)::float AS total
+        COALESCE(SUM(s.total), 0)::float AS total,
+        COALESCE(SUM(${itemQuantitySql}), 0)::int AS "quantitySold"
       FROM "Sale" s
       INNER JOIN "SaleStatus" ss ON ss.id = s."statusId"
       WHERE ${whereSql}
@@ -222,11 +235,13 @@ export const salesReportService = {
         freight: round2(r.freight),
         total: round2(r.total),
         itemsCount: toNumber(r.itemsCount),
+        quantitySold: toNumber(r.quantitySold),
         paymentMethod: r.paymentMethodName,
         costCenter: r.costCenterName,
       })),
       totals: {
         salesCount: toNumber(totalsRow?.salesCount),
+        quantitySold: toNumber(totalsRow?.quantitySold),
         subtotal: round2(totalsRow?.subtotal),
         discount: round2(totalsRow?.discount),
         freight: round2(totalsRow?.freight),
