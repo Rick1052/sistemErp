@@ -15,6 +15,12 @@ import {
 /** Meio centavo: tolerância nas comparações de valores monetários */
 const EPSILON = 0.005;
 
+/** Status que não representam negociação válida — não servem de histórico de preço */
+const CANCELLED_STATUS_NAMES = ['CANCELADO', 'CANCELED', 'CANCELADA'];
+
+/** Quantos itens recentes olhar por produto antes de desistir de achar um não cancelado */
+const PRICE_HISTORY_LOOKBACK = 10;
+
 const formatBRL = (value) =>
   new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(value) || 0);
 
@@ -158,6 +164,49 @@ export const saleService = {
         totalPages: Math.ceil(total / limit),
       },
     };
+  },
+
+  /**
+   * Último preço praticado com o cliente, por produto.
+   *
+   * O preço do cadastro é só referência: o que vale para o próximo pedido é o que
+   * ESTE cliente pagou da última vez. Devolve o líquido efetivamente negociado
+   * (unitPrice bruto - desconto da linha), junto do pedido/data de origem para a
+   * tela poder mostrar de onde veio.
+   */
+  async getLastPricesForClient(companyId, clientId, productIds = []) {
+    const ids = [...new Set((productIds || []).filter(Boolean))].slice(0, 50);
+    if (!clientId || ids.length === 0) return {};
+
+    const results = await Promise.all(ids.map(async (productId) => {
+      // Olhamos os últimos itens e descartamos cancelados aqui: o nome do status é
+      // livre por empresa, então a comparação insensível a caixa fica no JS.
+      const recent = await prisma.saleItem.findMany({
+        where: { companyId, productId, sale: { clientId } },
+        select: {
+          unitPrice: true,
+          discount: true,
+          sale: { select: { cod: true, date: true, status: { select: { name: true } } } },
+        },
+        orderBy: [{ sale: { date: 'desc' } }, { createdAt: 'desc' }],
+        take: PRICE_HISTORY_LOOKBACK,
+      });
+
+      const item = recent.find(
+        (r) => !CANCELLED_STATUS_NAMES.includes(String(r.sale?.status?.name || '').toUpperCase())
+      );
+      if (!item) return null;
+
+      const netUnitPrice = round2(Number(item.unitPrice) - Number(item.discount || 0));
+      return [productId, {
+        productId,
+        unitPrice: netUnitPrice,
+        saleCod: item.sale?.cod ?? null,
+        date: item.sale?.date ?? null,
+      }];
+    }));
+
+    return Object.fromEntries(results.filter(Boolean));
   },
 
   async getById(companyId, id, tx = null) {
@@ -1051,16 +1100,8 @@ export const saleService = {
           }
         }
 
-        // 4. Atualizar preço base do catálogo de produtos com a última negociação
-        if (newStatusName === 'ATENDIDO' || newStatusName === 'FATURADO') {
-          logger.info(`[saleService.updateStatus] Status ${newStatusName}: Atualizando preços de catálogo dos produtos.`);
-          for (const item of sale.items) {
-            await tx.product.update({
-              where: { id: item.productId },
-              data: { price: item.unitPrice }
-            });
-          }
-        }
+        // O preço negociado pertence ao item da venda (por cliente/pedido), não ao catálogo.
+        // O cadastro do produto continua sendo o preço de referência e só muda pela tela de produtos.
 
         logger.info(`[saleService.updateStatus] <<< FIM UPDATE STATUS: Sucesso`);
         return updatedSale;

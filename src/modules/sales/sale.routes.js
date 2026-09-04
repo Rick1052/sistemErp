@@ -10,6 +10,8 @@ const routes = Router();
 routes.use(authMiddleware, requireCompany);
 
 routes.get('/', saleController.list);
+// Antes de '/:id' para o Express não tratar 'last-prices' como um id de pedido
+routes.get('/last-prices', saleController.lastPricesForClient);
 routes.get('/:id', saleController.getById);
 routes.post('/', validate(createSaleSchema), saleController.create);
 routes.post('/:id/generate-receivables', validate(generateReceivablesSchema), saleController.generateReceivables);

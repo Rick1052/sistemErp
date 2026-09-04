@@ -24,6 +24,7 @@ const sequenceMap = {
     costCenter: 'costCenterSeq',
     financialRecord: 'financialRecordSeq',
     clientCredit: 'clientCreditSeq',
+    standaloneReceipt: 'standaloneReceiptSeq',
 };
 
 /**

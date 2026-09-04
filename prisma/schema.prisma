@@ -106,6 +106,7 @@ model User {
   budgetsSold    Budget[]        @relation("BudgetSeller")
   budgetHistory  BudgetHistory[]
   clientCredits  ClientCredit[]
+  standaloneReceipts StandaloneReceipt[]
 }
 
 model Company {
@@ -139,6 +140,7 @@ model Company {
   costCenters         CostCenter[]
   financialRecords    FinancialRecord[]
   clientCredits       ClientCredit[]
+  standaloneReceipts  StandaloneReceipt[]
 
   // Receipt & Profile Info
   legalName    String? // Razão social (name = nome fantasia)
@@ -200,6 +202,7 @@ model CompanySequence {
   costCenterSeq        Int @default(0)
   financialRecordSeq   Int @default(0)
   clientCreditSeq      Int @default(0)
+  standaloneReceiptSeq Int @default(0)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -265,6 +268,7 @@ model Client {
   updatedAt DateTime @updatedAt
 
   creditMovements ClientCredit[]
+  standaloneReceipts StandaloneReceipt[]
 
   sales Sale[]
   budgets Budget[]
@@ -1036,6 +1040,40 @@ model ClientCredit {
   @@index([saleId])
   // Extrato do cliente é sempre lido por cliente + ordem cronológica
   @@index([companyId, clientId, createdAt])
+}
+
+/// Recibo avulso: recebimento que não passou por um título do financeiro.
+/// Existe só para dar numeração sequencial e permitir a 2ª via — de propósito
+/// NÃO gera lançamento financeiro nem afeta caixa, DRE ou extrato.
+model StandaloneReceipt {
+  id        String  @id @default(uuid())
+  cod       Int
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id])
+
+  /// Cliente cadastrado, quando o pagador for um. Recibo avulso aceita nome livre.
+  clientId String?
+  client   Client? @relation(fields: [clientId], references: [id])
+
+  payerName     String
+  payerDocument String?
+
+  amount      Decimal @db.Decimal(15, 2)
+  description String
+
+  /// Data do recebimento (a que sai impressa), não a data em que foi emitido
+  date DateTime
+
+  /// Usuário que emitiu o recibo
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([companyId, cod])
+  @@index([companyId])
+  @@index([companyId, date])
 }
 
 //////////////////////////////////////////////////////

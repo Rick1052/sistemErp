@@ -47,6 +47,13 @@ router.patch('/records/:id/reverse', financialRecordController.reverse);
 router.patch('/records/:id/cancel', financialRecordController.cancel);
 router.delete('/records/:id', financialRecordController.delete);
 
+// Recibos avulsos (só numeração + 2ª via; não geram lançamento)
+import { standaloneReceiptController } from './standaloneReceipt.controller.js';
+import { createStandaloneReceiptSchema } from './standaloneReceipt.schema.js';
+router.get('/standalone-receipts', standaloneReceiptController.list);
+router.get('/standalone-receipts/:id', standaloneReceiptController.getById);
+router.post('/standalone-receipts', validate(createStandaloneReceiptSchema), standaloneReceiptController.create);
+
 // Relatórios Financeiros
 import reportRoutes from './report.routes.js';
 router.use('/reports', reportRoutes);

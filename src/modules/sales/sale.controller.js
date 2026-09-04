@@ -37,6 +37,20 @@ export const saleController = {
     return res.json(result);
   }),
 
+  /** GET /sales/last-prices?clientId=...&productIds=a,b,c */
+  lastPricesForClient: asyncHandler(async (req, res) => {
+    const { companyId } = req;
+    const { clientId, productIds } = req.query;
+
+    const ids = String(productIds || '')
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean);
+
+    const prices = await saleService.getLastPricesForClient(companyId, clientId, ids);
+    return res.json(prices);
+  }),
+
   getById: asyncHandler(async (req, res) => {
     const { companyId } = req;
     const { id } = req.params;
