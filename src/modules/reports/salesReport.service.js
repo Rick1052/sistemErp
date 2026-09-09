@@ -1,36 +1,11 @@
 import prisma from '../../database/prisma.js';
 import { Prisma } from '@prisma/client';
 import { resolveCostCenterScope } from '../costCenters/costCenter.service.js';
+import { resolveReportDateRange } from '../../utils/reportDateRange.js';
 
-function parseEndDate(endDate) {
-  const d = new Date(endDate);
-  d.setHours(23, 59, 59, 999);
-  return d;
-}
-
-function resolveDateRange({ startDate, endDate, month, year }) {
-  const now = new Date();
-  const y = year ? Number(year) : now.getFullYear();
-
-  if (month && year) {
-    const m = Number(month) - 1;
-    const start = new Date(y, m, 1);
-    const end = new Date(y, m + 1, 0);
-    end.setHours(23, 59, 59, 999);
-    return { start, end };
-  }
-
-  if (year && !month) {
-    const start = new Date(y, 0, 1);
-    const end = new Date(y, 11, 31);
-    end.setHours(23, 59, 59, 999);
-    return { start, end };
-  }
-
-  const start = startDate ? new Date(startDate) : new Date(now.getFullYear(), now.getMonth(), 1);
-  const end = endDate ? parseEndDate(endDate) : parseEndDate(now.toISOString().split('T')[0]);
-  return { start, end };
-}
+// Período dos relatórios: 05h da data inicial até 22h da data final, hora de
+// Brasília. A regra vive em um lugar só para os relatórios não divergirem.
+const resolveDateRange = resolveReportDateRange;
 
 function toNumber(val) {
   return Number(val || 0);

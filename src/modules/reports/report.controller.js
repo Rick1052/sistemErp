@@ -5,6 +5,7 @@ import { productSalesReportService } from './productSalesReport.service.js';
 import { salesReportService } from './salesReport.service.js';
 import { commercialSalesReportService } from './commercialSalesReport.service.js';
 import { resolveCostCenterScope } from '../costCenters/costCenter.service.js';
+import { startOfReportDay, endOfReportDay } from '../../utils/reportDateRange.js';
 
 function bankTransactionCostCenterWhere(costCenterScope) {
   if (!Object.hasOwn(costCenterScope, 'costCenterId')) return {};
@@ -53,12 +54,8 @@ export const reportController = {
       companyId,
       type,
       dueDate: {
-        gte: startDate ? new Date(startDate) : undefined,
-        lte: endDate ? (() => {
-          const d = new Date(endDate);
-          d.setHours(23, 59, 59, 999);
-          return d;
-        })() : undefined,
+        gte: startDate ? startOfReportDay(startDate) : undefined,
+        lte: endDate ? endOfReportDay(endDate) : undefined,
       },
       ...resolvedCostCenterScope,
     };
@@ -135,12 +132,8 @@ export const reportController = {
       throw new AppError('O parâmetro "bankAccountId" é obrigatório.', 400);
     }
 
-    const start = startDate ? new Date(startDate) : new Date(0);
-    const end = endDate ? (() => {
-      const d = new Date(endDate);
-      d.setHours(23, 59, 59, 999);
-      return d;
-    })() : new Date();
+    const start = startDate ? startOfReportDay(startDate) : new Date(0);
+    const end = endDate ? endOfReportDay(endDate) : new Date();
 
     // 1. Buscar a conta bancária para pegar o initialBalance
     const bankAccount = await prisma.bankAccount.findUnique({
@@ -230,9 +223,8 @@ export const reportController = {
       throw new AppError('As datas startDate e endDate são obrigatórias.', 400);
     }
 
-    const start = new Date(startDate);
-    const end = new Date(endDate);
-    end.setHours(23, 59, 59, 999);
+    const start = startOfReportDay(startDate);
+    const end = endOfReportDay(endDate);
     const resolvedCostCenterScope = await resolveCostCenterScope(
       prisma,
       companyId,
@@ -343,12 +335,8 @@ export const reportController = {
 
     if (startDate || endDate) {
       where.chequeDueDate = {
-        gte: startDate ? new Date(startDate) : undefined,
-        lte: endDate ? (() => {
-          const d = new Date(endDate);
-          d.setHours(23, 59, 59, 999);
-          return d;
-        })() : undefined,
+        gte: startDate ? startOfReportDay(startDate) : undefined,
+        lte: endDate ? endOfReportDay(endDate) : undefined,
       };
     }
 
