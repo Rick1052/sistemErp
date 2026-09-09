@@ -203,6 +203,7 @@ model CompanySequence {
   financialRecordSeq   Int @default(0)
   clientCreditSeq      Int @default(0)
   standaloneReceiptSeq Int @default(0)
+  standalonePaymentReceiptSeq Int @default(0)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -300,6 +301,7 @@ model Supplier {
 
   products Product[]
   financialRecords FinancialRecord[] @relation("FinancialSupplier")
+  standaloneReceipts StandaloneReceipt[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1045,16 +1047,33 @@ model ClientCredit {
 /// Recibo avulso: recebimento que não passou por um título do financeiro.
 /// Existe só para dar numeração sequencial e permitir a 2ª via — de propósito
 /// NÃO gera lançamento financeiro nem afeta caixa, DRE ou extrato.
+/// Natureza do recibo avulso. Cada tipo tem sua própria numeração sequencial:
+/// são dois talões distintos, não uma contagem só intercalada.
+enum StandaloneReceiptType {
+  /// Entrou dinheiro: a empresa recebeu de um cliente e assina o recibo
+  RECEIVABLE
+  /// Saiu dinheiro: a empresa pagou um fornecedor, que assina o recibo
+  PAYABLE
+}
+
 model StandaloneReceipt {
   id        String  @id @default(uuid())
   cod       Int
   companyId String
   company   Company @relation(fields: [companyId], references: [id])
 
-  /// Cliente cadastrado, quando o pagador for um. Recibo avulso aceita nome livre.
+  type StandaloneReceiptType @default(RECEIVABLE)
+
+  /// Cliente cadastrado, quando a contraparte for um (recibo de recebimento)
   clientId String?
   client   Client? @relation(fields: [clientId], references: [id])
 
+  /// Fornecedor cadastrado, quando a contraparte for um (recibo de pagamento)
+  supplierId String?
+  supplier   Supplier? @relation(fields: [supplierId], references: [id])
+
+  /// Contraparte do recibo: quem pagou (RECEIVABLE) ou quem recebeu (PAYABLE).
+  /// O nome é livre — recibo avulso não exige cadastro.
   payerName     String
   payerDocument String?
 
@@ -1071,9 +1090,9 @@ model StandaloneReceipt {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@unique([companyId, cod])
+  @@unique([companyId, type, cod])
   @@index([companyId])
-  @@index([companyId, date])
+  @@index([companyId, type, date])
 }
 
 //////////////////////////////////////////////////////

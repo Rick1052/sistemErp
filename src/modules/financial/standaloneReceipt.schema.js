@@ -12,7 +12,10 @@ const optionalUUID = z.preprocess((val) => {
 }, z.string().uuid().optional());
 
 export const createStandaloneReceiptSchema = z.object({
+  /// RECEIVABLE = empresa recebeu; PAYABLE = empresa pagou. Cada um numera à parte.
+  type: z.enum(['RECEIVABLE', 'PAYABLE']).optional().default('RECEIVABLE'),
   clientId: optionalUUID,
+  supplierId: optionalUUID,
   payerName: z.string().trim().min(1, 'Informe de quem o valor foi recebido'),
   payerDocument: z.string().trim().optional(),
   amount: money,

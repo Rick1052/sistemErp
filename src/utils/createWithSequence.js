@@ -25,6 +25,9 @@ const sequenceMap = {
     financialRecord: 'financialRecordSeq',
     clientCredit: 'clientCreditSeq',
     standaloneReceipt: 'standaloneReceiptSeq',
+    // Série própria: recibo de pagamento numera separado do de recebimento.
+    // Não é um model do Prisma — só reserva número, via reserveSequenceRange.
+    standalonePaymentReceipt: 'standalonePaymentReceiptSeq',
 };
 
 /**

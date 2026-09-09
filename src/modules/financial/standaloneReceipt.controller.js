@@ -4,8 +4,8 @@ import { asyncHandler } from '../../utils/asyncHandler.js';
 export const standaloneReceiptController = {
   list: asyncHandler(async (req, res) => {
     const { companyId } = req;
-    const { page, limit, search } = req.query;
-    const result = await standaloneReceiptService.list(companyId, { page, limit, search });
+    const { page, limit, search, type } = req.query;
+    const result = await standaloneReceiptService.list(companyId, { page, limit, search, type });
     return res.json(result);
   }),
 
