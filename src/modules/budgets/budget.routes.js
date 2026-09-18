@@ -9,18 +9,19 @@ import {
   updateBudgetSchema,
   updateBudgetStatusSchema,
 } from './budget.schema.js';
+import { requirePermission } from '../../middleware/require.permission.js';
 
 const routes = Router();
 
 routes.use(authMiddleware, requireCompany);
 
-routes.get('/dashboard', cacheResponse('budgets', 60), budgetController.getDashboard);
-routes.get('/', cacheResponse('budgets', 60), budgetController.list);
-routes.get('/:id', budgetController.getById);
-routes.post('/', validate(createBudgetSchema), budgetController.create);
-routes.put('/:id', validate(updateBudgetSchema), budgetController.update);
-routes.patch('/:id/status', validate(updateBudgetStatusSchema), budgetController.updateStatus);
-routes.post('/:id/convert-to-sale', budgetController.convertToSale);
-routes.delete('/:id', budgetController.delete);
+routes.get('/dashboard', requirePermission('budgets.view'), cacheResponse('budgets', 60), budgetController.getDashboard);
+routes.get('/', requirePermission('budgets.view'), cacheResponse('budgets', 60), budgetController.list);
+routes.get('/:id', requirePermission('budgets.view'), budgetController.getById);
+routes.post('/', requirePermission('budgets.manage'), validate(createBudgetSchema), budgetController.create);
+routes.put('/:id', requirePermission('budgets.manage'), validate(updateBudgetSchema), budgetController.update);
+routes.patch('/:id/status', requirePermission('budgets.manage'), validate(updateBudgetStatusSchema), budgetController.updateStatus);
+routes.post('/:id/convert-to-sale', requirePermission('sales.manage'), budgetController.convertToSale);
+routes.delete('/:id', requirePermission('budgets.delete'), budgetController.delete);
 
 export default routes;

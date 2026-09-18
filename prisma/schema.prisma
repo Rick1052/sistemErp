@@ -164,6 +164,9 @@ model Company {
   nfeConfig NfeConfig?
   nfeEmissions NfeEmission[]
 
+  // Aplicativos externos instalados por esta empresa
+  appInstallations AppInstallation[]
+
   // LEGACY (1ª versão, mantida para consistência com produção — não usada pelo código atual)
   asaasConfig        AsaasConfig?
   asaasSubscriptions AsaasSubscription[]
@@ -217,7 +220,30 @@ model UserCompany {
   user    User    @relation(fields: [userId], references: [id])
   company Company @relation(fields: [companyId], references: [id])
 
+  /// Permissoes granulares por bloco/tela. Ausente = acesso completo (comportamento legado).
+  accessProfile UserAccessProfile?
+
   @@id([userId, companyId])
+}
+
+/// Perfil de acesso de um usuario dentro de uma empresa.
+/// - permissions: chaves concedidas (ver src/modules/permissions/permissions.catalog.js)
+/// - canViewTotals: pode ver valores consolidados (somatorios, saldos, KPIs, DRE)
+///   ou apenas o valor individual de cada lancamento/pedido
+model UserAccessProfile {
+  userId    String
+  companyId String
+
+  permissions   String[] @default([])
+  canViewTotals Boolean  @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  membership UserCompany @relation(fields: [userId, companyId], references: [userId, companyId], onDelete: Cascade)
+
+  @@id([userId, companyId])
+  @@index([companyId])
 }
 
 model RefreshToken {
@@ -578,9 +604,15 @@ model Sale {
   /// O valor financiado (parcelas/títulos) é sempre total - creditUsed.
   creditUsed    Decimal @default(0) @db.Decimal(15, 2)
 
+  /// Soma das taxas cobradas pelas plataformas externas neste pedido.
+  /// O líquido é sempre total - platformFeeTotal; o detalhe por plataforma
+  /// fica em SalePlatformOrder.
+  platformFeeTotal Decimal @default(0) @db.Decimal(15, 2)
+
   items SaleItem[]
   financialRecords FinancialRecord[]
   creditMovements  ClientCredit[]
+  platformOrders   SalePlatformOrder[]
 
   paymentMethodId String?
   paymentMethod   PaymentMethod? @relation(fields: [paymentMethodId], references: [id])
@@ -1309,4 +1341,94 @@ model PlatformCharge {
 
   @@index([companyId])
   @@index([subscriptionId])
+}
+
+//////////////////////////////////////////////////////
+// APLICATIVOS (integrações externas)
+//////////////////////////////////////////////////////
+
+enum AppInstallationStatus {
+  PENDING
+  CONNECTED
+  ERROR
+}
+
+/// Instalação de um aplicativo do catálogo (src/modules/apps/apps.catalog.js) em uma empresa.
+/// O catálogo em si vive em código; aqui fica só o que é por tenant.
+model AppInstallation {
+  id        String  @id @default(uuid())
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id])
+
+  appKey String // chave do app no catálogo: 'shopify', 'appmax', ...
+
+  status  AppInstallationStatus @default(PENDING)
+  enabled Boolean               @default(true)
+
+  /// Credenciais do app (JSON) criptografadas em repouso — mesmo esquema da NfeConfig
+  credentialsEnc String?
+
+  /// Configurações não sensíveis, validadas contra os settingFields do catálogo
+  settings Json?
+
+  /// Token da URL de webhook deste app nesta empresa. A Appmax (e qualquer
+  /// plataforma que só notifique por push) não conhece o companyId, então o
+  /// token na URL é o que identifica o tenant.
+  webhookToken String? @unique
+
+  lastSyncAt       DateTime?
+  lastErrorMessage String?
+
+  installedAt DateTime @default(now())
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([companyId, appKey])
+  @@index([companyId])
+}
+
+/// Vínculo entre um pedido do ERP e o mesmo pedido em uma plataforma externa.
+///
+/// Um pedido costuma existir em mais de uma plataforma ao mesmo tempo — a loja
+/// (Shopify) e o checkout que processou o pagamento (Appmax ou Yampi) — e cada
+/// uma cobra a sua taxa. Cada linha aqui é o custo de UMA plataforma naquele
+/// pedido; a soma de todas fica em Sale.platformFeeTotal.
+model SalePlatformOrder {
+  id        String @id @default(uuid())
+  companyId String
+
+  /// Nulo enquanto o pedido externo ainda não corresponde a uma venda do ERP:
+  /// a própria tabela serve de fila de pendentes, com o custo já calculado.
+  saleId String?
+  sale   Sale?   @relation(fields: [saleId], references: [id], onDelete: Cascade)
+
+  appKey String // chave do app no catálogo: 'shopify', 'appmax', 'yampi'
+
+  externalId     String // id do pedido na plataforma
+  externalNumber String? // número visível ao cliente
+  externalStatus String?
+
+  /// Chaves usadas para casar o mesmo pedido entre plataformas diferentes
+  customerEmail String?
+  paidAt        DateTime?
+
+  /// Custo desta plataforma neste pedido, pela regra configurada no app.
+  /// As taxas ficam gravadas junto do valor para o histórico não mudar
+  /// quando a configuração do app for alterada depois.
+  baseAmount Decimal @db.Decimal(15, 2)
+  feePercent Decimal @default(0) @db.Decimal(7, 4)
+  feeFixed   Decimal @default(0) @db.Decimal(15, 2)
+  feeAmount  Decimal @default(0) @db.Decimal(15, 2)
+
+  /// Snapshot do pedido externo, para conferência quando a taxa não bater
+  payload Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([companyId, appKey, externalId])
+  @@index([saleId])
+  @@index([companyId, customerEmail])
+  // Fila de pendentes: pedidos externos que ainda não viraram venda
+  @@index([companyId, saleId])
 }

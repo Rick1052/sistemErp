@@ -1,5 +1,7 @@
 import prisma from '../../database/prisma.js'
 import { AppError } from '../../utils/AppError.js';
+import { findMembershipWithAccess } from '../permissions/membership.js';
+import { accessHas, buildAccess } from '../permissions/access.js';
 
 // Criar empresa
 export async function createCompanyService(userId, name) {
@@ -53,13 +55,17 @@ export async function listCompaniesService(userId) {
 
 // Atualizar empresa
 export async function updateCompanyService(userId, companyId, data) {
-  // Garante que o usuário pertence à empresa que está tentando atualizar
-  const membership = await prisma.userCompany.findUnique({
-    where: { userId_companyId: { userId, companyId } }
-  });
+  // Esta rota não passa pelo requireCompany (o :id pode ser outra empresa do
+  // usuário), então a checagem de vínculo e de permissão acontece aqui.
+  const membership = await findMembershipWithAccess(userId, companyId);
 
   if (!membership) {
     throw new AppError("Você não tem permissão para atualizar esta empresa", 403);
+  }
+
+  const access = buildAccess(membership.role, membership.accessProfile || null);
+  if (!accessHas(access, 'settings.company.manage')) {
+    throw new AppError("Você não tem permissão para editar os dados da empresa", 403);
   }
 
   const {

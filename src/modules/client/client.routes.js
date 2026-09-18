@@ -13,11 +13,12 @@ import { requireCompany } from '../../middleware/require.company.js';
 import { validate } from '../../middleware/validate.middleware.js';
 
 import { createClientSchema, updateClientSchema } from '../client/client.schema.js';
+import { requireAnyPermission, requirePermission } from '../../middleware/require.permission.js';
 
 const router = express.Router();
 
 router.post(
-    "/", 
+    "/", requirePermission('clients.manage'), 
     authMiddleware, 
     requireCompany,
     validate(createClientSchema),
@@ -25,21 +26,21 @@ router.post(
 );
 
 router.get(
-    "/", 
+    "/", requireAnyPermission('clients.view', 'sales.view', 'budgets.view', 'receivables.view'), 
     authMiddleware, 
     requireCompany,
     listController
 );
 
 router.get(
-    "/:id", 
+    "/:id", requireAnyPermission('clients.view', 'sales.view', 'budgets.view', 'receivables.view'), 
     authMiddleware, 
     requireCompany,
     getByIdController
 );
 
 router.put(
-    "/:id",
+    "/:id", requirePermission('clients.manage'),
     authMiddleware,
     requireCompany,
     validate(updateClientSchema),
@@ -47,14 +48,14 @@ router.put(
 )
 
 router.delete(
-    "/:id",
+    "/:id", requirePermission('clients.delete'),
     authMiddleware, 
     requireCompany,
     deleteControler
 )
 
 router.delete(
-    "/",
+    "/", requirePermission('clients.delete'),
     authMiddleware,
     requireCompany,
     deleteManyController

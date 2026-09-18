@@ -7,11 +7,12 @@ import { requireCompany } from '../../../middleware/require.company.js';
 import { validate } from '../../../middleware/validate.middleware.js';
 
 import { createSupplierSchema } from './supplier.schema.js'
+import { requireAnyPermission, requirePermission } from '../../../middleware/require.permission.js';
 
 const router = express.Router();
 
 router.post(
-    '/',
+    '/', requirePermission('suppliers.manage'),
     authMiddleware,
     requireCompany,
     validate(createSupplierSchema),
@@ -19,21 +20,21 @@ router.post(
 )
 
 router.get(
-    '/',
+    '/', requireAnyPermission('suppliers.view', 'products.view', 'payables.view'),
     authMiddleware,
     requireCompany,
     getAllController
 )
 
 router.get(
-    '/:id',
+    '/:id', requireAnyPermission('suppliers.view', 'products.view', 'payables.view'),
     authMiddleware,
     requireCompany,
     getByIdController
 )
 
 router.put(
-    '/:id',
+    '/:id', requirePermission('suppliers.manage'),
     authMiddleware,
     requireCompany,
     validate(createSupplierSchema),
@@ -41,7 +42,7 @@ router.put(
 )
 
 router.delete(
-    '/:id',
+    '/:id', requirePermission('suppliers.delete'),
     authMiddleware,
     requireCompany,
     deleteController

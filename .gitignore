@@ -5,3 +5,6 @@ node_modules
 .env.*.local
 
 /generated/prisma
+
+# Logs e arquivos de trabalho local
+scratch/

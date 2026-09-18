@@ -31,6 +31,8 @@ import dashboardRoutes from './modules/dashboard/dashboard.routes.js'
 import nfeRoutes from './modules/nfe/nfe.routes.js'
 import platformBillingRoutes from './modules/platformBilling/platformBilling.routes.js'
 import platformStatusRoutes from './modules/platformStatus/platformStatus.routes.js'
+import appsRoutes from './modules/apps/apps.routes.js'
+import permissionRoutes from './modules/permissions/permission.routes.js'
 
 import { globalErrorHandler } from './middleware/error.middleware.js'
 
@@ -153,7 +155,9 @@ app.use('/api/financial', financialRoutes)
 app.use('/api/cost-centers', costCenterRoutes)
 app.use('/api/reports', reportRoutes)
 app.use('/api/users', userRoutes)
+app.use('/api/permissions', permissionRoutes)
 app.use('/api/nfe', nfeRoutes)
+app.use('/api/apps', appsRoutes)
 app.use('/api/platform/billing', platformBillingRoutes)
 app.use('/api/platform/system', platformStatusRoutes)
 

@@ -1,6 +1,7 @@
-import prisma from '../database/prisma.js';
 import logger from '../utils/logger.js';
 import { getCachedCompanyAccess, setCachedCompanyAccess } from '../utils/companyAccessCache.js';
+import { buildAccess } from '../modules/permissions/access.js';
+import { findMembershipWithAccess } from '../modules/permissions/membership.js';
 
 export async function requireCompany(req, res, next) {
   if (!req.companyId) {
@@ -10,20 +11,14 @@ export async function requireCompany(req, res, next) {
   }
 
   try {
-    const cachedRole = getCachedCompanyAccess(req.user.id, req.companyId);
-    if (cachedRole) {
-      req.userRole = cachedRole;
+    const cached = getCachedCompanyAccess(req.user.id, req.companyId);
+    if (cached) {
+      req.userRole = cached.role;
+      req.access = buildAccess(cached.role, cached.profile);
       return next();
     }
 
-    const relation = await prisma.userCompany.findUnique({
-      where: {
-        userId_companyId: {
-          userId: req.user.id,
-          companyId: req.companyId,
-        },
-      },
-    });
+    const relation = await findMembershipWithAccess(req.user.id, req.companyId);
 
     if (!relation) {
       logger.warn(`Acesso negado: Usuário ${req.user.id} tentou acessar empresa ${req.companyId} sem permissão`);
@@ -32,8 +27,10 @@ export async function requireCompany(req, res, next) {
       });
     }
 
-    setCachedCompanyAccess(req.user.id, req.companyId, relation.role);
+    const profile = relation.accessProfile || null;
+    setCachedCompanyAccess(req.user.id, req.companyId, { role: relation.role, profile });
     req.userRole = relation.role;
+    req.access = buildAccess(relation.role, profile);
     next();
   } catch (error) {
     logger.error({

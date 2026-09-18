@@ -5,6 +5,10 @@ function cacheKey(userId, companyId) {
   return `${userId}:${companyId}`;
 }
 
+/**
+ * Retorna `{ role, profile }` do vínculo usuário↔empresa, ou null quando não
+ * há entrada válida em cache. `profile` é o UserAccessProfile (ou null).
+ */
 export function getCachedCompanyAccess(userId, companyId) {
   const entry = cache.get(cacheKey(userId, companyId));
   if (!entry) return null;
@@ -12,12 +16,12 @@ export function getCachedCompanyAccess(userId, companyId) {
     cache.delete(cacheKey(userId, companyId));
     return null;
   }
-  return entry.role;
+  return entry.value;
 }
 
-export function setCachedCompanyAccess(userId, companyId, role) {
+export function setCachedCompanyAccess(userId, companyId, value) {
   cache.set(cacheKey(userId, companyId), {
-    role,
+    value,
     expiresAt: Date.now() + CACHE_TTL_MS,
   });
 }

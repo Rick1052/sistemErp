@@ -6,35 +6,36 @@ import { validate } from '../../../middleware/validate.middleware.js';
 
 import { createProductSchema, updateProductSchema } from './product.schema.js';
 import { createController, deleteController, getAllController, getByIdController, updateController } from './product.controller.js';
+import { requireAnyPermission, requirePermission } from '../../../middleware/require.permission.js';
 
 const router = express.Router();
 
 router.use(authMiddleware, requireCompany);
 
 router.post(
-    '/',
+    '/', requirePermission('products.manage'),
     validate(createProductSchema),
     createController
 )
 
 router.get(
-    '/',
+    '/', requireAnyPermission('products.view', 'sales.view', 'budgets.view', 'stock.view'),
     getAllController
 )
 
 router.get(
-    '/:id',
+    '/:id', requireAnyPermission('products.view', 'sales.view', 'budgets.view', 'stock.view'),
     getByIdController
 )
 
 router.put(
-    '/:id',
+    '/:id', requirePermission('products.manage'),
     validate(updateProductSchema),
     updateController
 )
 
 router.delete(
-    '/:id',
+    '/:id', requirePermission('products.delete'),
     deleteController
 )
 

@@ -5,11 +5,12 @@ import { requireCompany } from "../../../middleware/require.company.js";
 import { validate } from "../../../middleware/validate.middleware.js";
 import { createController, getByProductIdController, updateController } from './pdTax.controller.js';
 import { createProductTaxSchema, updateProductTaxSchema } from './pdTax.schema.js';
+import { requireAnyPermission, requirePermission } from '../../../middleware/require.permission.js';
 
 const router = express.Router();
 
 router.post(
-    '/',
+    '/', requirePermission('products.manage'),
     authMiddleware,
     requireCompany,
     validate(createProductTaxSchema),
@@ -17,14 +18,14 @@ router.post(
 )
 
 router.get(
-    '/:productId',
+    '/:productId', requireAnyPermission('products.view', 'sales.view'),
     authMiddleware,
     requireCompany,
     getByProductIdController
 )
 
 router.put(
-    '/:productId',
+    '/:productId', requirePermission('products.manage'),
     authMiddleware,
     requireCompany,
     validate(updateProductTaxSchema),
