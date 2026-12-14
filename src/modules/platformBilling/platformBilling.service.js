@@ -52,6 +52,47 @@ function requireCreds() {
   return creds;
 }
 
+/** Status do Asaas que significam "pago". */
+const PAID_STATUSES = ['RECEIVED', 'CONFIRMED', 'RECEIVED_IN_CASH'];
+const PAID_EVENTS = ['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED'];
+/** Eventos que desfazem um pagamento — só eles podem tirar o "pago" de uma cobrança. */
+const UNPAY_EVENTS = ['PAYMENT_REFUNDED', 'PAYMENT_RECEIVED_IN_CASH_UNDONE', 'PAYMENT_CHARGEBACK_REQUESTED', 'PAYMENT_DELETED'];
+
+function ymdToDate(ymd) {
+  return ymd ? new Date(`${ymd}T12:00:00Z`) : null;
+}
+
+/**
+ * Traduz um payment do Asaas (+ evento opcional) nos campos de PlatformCharge.
+ * - Pago é decidido pelo evento OU pelo status do payment (ex.: PAYMENT_UPDATED de uma
+ *   cobrança já recebida, ou leitura direta da API).
+ * - Eventos fora de ordem (ex.: PAYMENT_OVERDUE chegando depois do PAYMENT_RECEIVED)
+ *   não "despagam" uma cobrança já paga.
+ */
+export function resolveChargeUpdate(event, payment, existing = null) {
+  const deleted = event === 'PAYMENT_DELETED' || payment.deleted === true;
+  const status = deleted ? 'DELETED' : (payment.status || event);
+  const isPaid = !deleted && (PAID_EVENTS.includes(event) || PAID_STATUSES.includes(String(payment.status).toUpperCase()));
+
+  if (isPaid) {
+    const paidAt = ymdToDate(payment.clientPaymentDate)
+      || ymdToDate(payment.paymentDate)
+      || ymdToDate(payment.confirmedDate)
+      || existing?.paidAt
+      || new Date();
+    return { status, paidAt };
+  }
+
+  if (existing?.paidAt && !UNPAY_EVENTS.includes(event) && !deleted
+      && !['REFUNDED', 'REFUND_REQUESTED', 'CHARGEBACK_REQUESTED', 'RECEIVED_IN_CASH_UNDONE'].includes(String(payment.status).toUpperCase())) {
+    // Evento atrasado de uma cobrança já paga: ignora a regressão de status.
+    return {};
+  }
+
+  if (existing?.paidAt) return { status, paidAt: null };
+  return { status };
+}
+
 export const platformBillingService = {
   getStatus() {
     const { environment, apiKey } = getPlatformCreds();
@@ -296,7 +337,38 @@ export const platformBillingService = {
       });
     }
 
+    // Reconciliação: cobrança vencida e não paga é conferida direto no Asaas. Cobre webhook
+    // perdido, fila pausada no Asaas ou evento de pagamento que não chegou a gravar paidAt.
     const now = new Date();
+    const stale = charges.filter((c) => !c.paidAt
+      && !['REFUNDED', 'DELETED', 'CANCELLED'].includes(String(c.status).toUpperCase())
+      && new Date(c.dueDate) < now);
+    if (stale.length > 0 && process.env.ASAAS_API_KEY) {
+      const creds = getPlatformCreds();
+      let changed = false;
+      for (const c of stale) {
+        try {
+          const { status, data } = await asaasClient.getPayment(creds.environment, creds.apiKey, c.asaasPaymentId);
+          if (status >= 300 || !data?.id) continue;
+          const update = resolveChargeUpdate(null, data, c);
+          if (update.paidAt || (update.status && update.status !== c.status)) {
+            await prisma.platformCharge.update({ where: { id: c.id }, data: update });
+            changed = true;
+            logger.info(`[platformBilling] Cobrança ${c.asaasPaymentId} reconciliada com o Asaas (${update.status})`);
+          }
+        } catch (error) {
+          logger.warn({ msg: '[platformBilling] Falha ao reconciliar cobrança', chargeId: c.id, error: error.message });
+        }
+      }
+      if (changed) {
+        charges = await prisma.platformCharge.findMany({
+          where: { subscriptionId: subscription.id },
+          orderBy: { dueDate: 'desc' },
+          take: 12,
+        });
+      }
+    }
+
     const isCancelledLike = (s) => ['REFUNDED', 'DELETED', 'CANCELLED'].includes(String(s).toUpperCase());
     const hasOverdue = charges.some((c) => !c.paidAt && !isCancelledLike(c.status) && new Date(c.dueDate) < now);
 
@@ -346,35 +418,30 @@ export const platformBillingService = {
       // essencial para marcar como DELETED boletos de assinaturas antigas.
       const orphan = await prisma.platformCharge.findUnique({
         where: { asaasPaymentId: payment.id },
-        select: { id: true, companyId: true },
+        select: { id: true, companyId: true, paidAt: true },
       });
       if (orphan) {
-        const orphanStatus = (event === 'PAYMENT_DELETED' || payment.deleted === true)
-          ? 'DELETED'
-          : (payment.status || event);
-        await prisma.platformCharge.update({
-          where: { id: orphan.id },
-          data: { status: orphanStatus },
-        });
+        // Antes só o status era atualizado: um pagamento de cobrança órfã ficava sem paidAt
+        // e continuava aparecendo como "Vencido".
+        const update = resolveChargeUpdate(event, payment, orphan);
+        if (Object.keys(update).length > 0) {
+          await prisma.platformCharge.update({ where: { id: orphan.id }, data: update });
+        }
         await cacheBumpVersion({ companyId: orphan.companyId, resource: 'platform-billing' });
-        logger.info(`[platformBilling] Cobrança órfã ${payment.id} atualizada para ${orphanStatus}`);
+        logger.info(`[platformBilling] Cobrança órfã ${payment.id} atualizada (${event})`);
         return { ok: true, chargeId: orphan.id };
       }
       logger.warn({ msg: '[platformBilling] Assinatura do webhook não encontrada', sub: payment.subscription });
       return { ignored: true };
     }
 
-    const isPaid = event === 'PAYMENT_CONFIRMED' || event === 'PAYMENT_RECEIVED';
-    const paidAt = isPaid
-      ? (payment.paymentDate ? new Date(`${payment.paymentDate}T12:00:00Z`) : new Date())
-      : null;
-    const dueDate = payment.dueDate ? new Date(`${payment.dueDate}T12:00:00Z`) : new Date();
+    const dueDate = ymdToDate(payment.dueDate) || new Date();
     const value = Number(payment.value);
-    // Cobrança excluída no Asaas mantém status PENDING no payload + flag deleted —
-    // normalizamos para DELETED para não aparecer como "em aberto" no sistema.
-    const chargeStatus = (event === 'PAYMENT_DELETED' || payment.deleted === true)
-      ? 'DELETED'
-      : (payment.status || event);
+    const existing = await prisma.platformCharge.findUnique({
+      where: { asaasPaymentId: payment.id },
+      select: { paidAt: true },
+    });
+    const update = resolveChargeUpdate(event, payment, existing);
 
     const charge = await prisma.platformCharge.upsert({
       where: { asaasPaymentId: payment.id },
@@ -384,13 +451,12 @@ export const platformBillingService = {
         asaasPaymentId: payment.id,
         value,
         dueDate,
-        status: chargeStatus,
-        paidAt,
+        status: update.status || payment.status || event,
+        paidAt: update.paidAt || null,
         invoiceUrl: payment.invoiceUrl || null,
       },
       update: {
-        status: chargeStatus,
-        ...(isPaid ? { paidAt } : {}),
+        ...update,
         ...(payment.invoiceUrl ? { invoiceUrl: payment.invoiceUrl } : {}),
       },
     });
