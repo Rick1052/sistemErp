@@ -1,6 +1,7 @@
 import prisma from '../../database/prisma.js';
 import { Prisma } from '@prisma/client';
 import { resolveCostCenterScope } from '../costCenters/costCenter.service.js';
+import { freightVehicleLabel } from '../freightVehicles/freightVehicle.service.js';
 
 const MONTH_LABELS = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
 
@@ -161,7 +162,9 @@ async function fetchSalesRevenue(companyId, start, end, costCenterScope = {}) {
   const salesTotals = await prisma.$queryRaw`
     SELECT
       TO_CHAR(DATE_TRUNC('month', s.date), 'YYYY-MM') AS month,
-      COALESCE(SUM(s.total), 0)::float AS amount
+      COALESCE(SUM(s.total), 0)::float AS amount,
+      COALESCE(SUM(s.freight), 0)::float AS freight,
+      COALESCE(SUM(s.discount), 0)::float AS discount
     FROM "Sale" s
     INNER JOIN "SaleStatus" ss ON ss.id = s."statusId"
     WHERE s."companyId" = ${companyId}
@@ -172,10 +175,30 @@ async function fetchSalesRevenue(companyId, start, end, costCenterScope = {}) {
     GROUP BY DATE_TRUNC('month', s.date)
   `;
 
-  return { salesByCategory, salesTotals };
+  // Frete aberto por veículo (linha "Frete" da DRE vira uma conta por veículo)
+  const freightByVehicle = await prisma.$queryRaw`
+    SELECT
+      TO_CHAR(DATE_TRUNC('month', s.date), 'YYYY-MM') AS month,
+      fv.id AS "vehicleId",
+      fv.type::text AS "vehicleType",
+      fv.plate AS "vehiclePlate",
+      COALESCE(SUM(s.freight), 0)::float AS amount
+    FROM "Sale" s
+    INNER JOIN "SaleStatus" ss ON ss.id = s."statusId"
+    LEFT JOIN "FreightVehicle" fv ON fv.id = s."freightVehicleId" AND fv."companyId" = s."companyId"
+    WHERE s."companyId" = ${companyId}
+      AND s.date >= ${start}
+      AND s.date <= ${end}
+      AND UPPER(ss.name) NOT LIKE '%CANCELAD%'
+      AND s.freight <> 0
+      ${costCenterSql}
+    GROUP BY DATE_TRUNC('month', s.date), fv.id, fv.type, fv.plate
+  `;
+
+  return { salesByCategory, salesTotals, freightByVehicle };
 }
 
-function appendSalesToConsolidated(consolidated, { salesByCategory, salesTotals }, revenueGroup) {
+function appendSalesToConsolidated(consolidated, { salesByCategory, salesTotals, freightByVehicle = [] }, revenueGroup) {
   const itemsSumByMonth = {};
 
   salesByCategory.forEach((row) => {
@@ -197,25 +220,70 @@ function appendSalesToConsolidated(consolidated, { salesByCategory, salesTotals 
     });
   });
 
+  // total da venda = soma dos itens - desconto + frete. Frete e desconto viram
+  // linhas próprias; o que sobrar (arredondamento) fica em "Ajustes" para a DRE
+  // continuar batendo com o total das vendas.
   salesTotals.forEach((row) => {
     const total = round2(row.amount);
     const itemsTotal = round2(itemsSumByMonth[row.month] || 0);
-    const adjustment = round2(total - itemsTotal);
-    if (!adjustment) return;
+    const freight = round2(row.freight);
+    const discount = round2(-row.discount);
+    const residual = round2(total - itemsTotal - freight - discount);
 
+    const lines = [
+      { key: 'freight', label: SALE_ADJUSTMENT_LABELS.freight, valor: freight },
+      { key: 'discounts', label: SALE_ADJUSTMENT_LABELS.discounts, valor: discount },
+      { key: 'adjustments', label: SALE_ADJUSTMENT_LABELS.adjustments, valor: residual },
+    ];
+
+    lines.forEach(({ key, label, valor }) => {
+      if (!valor) return;
+      // Frete é lançado abaixo, uma conta por veículo
+      if (key === 'freight') return;
+      consolidated.push({
+        grupo: revenueGroup.name,
+        subgrupo: label,
+        conta: null,
+        groupId: revenueGroup.id,
+        subgroupId: `sale-${key}`,
+        categoryId: `sale-${key}`,
+        mes: row.month,
+        valor,
+        categoryType: 'REVENUE',
+      });
+    });
+  });
+
+  // Frete: subgrupo "Frete" com uma conta por veículo ("Carreta · ABC1D23").
+  // Pedidos com frete e sem veículo informado caem em "Sem veículo".
+  freightByVehicle.forEach((row) => {
+    const valor = round2(row.amount);
+    if (!valor) return;
+    const vehicleKey = row.vehicleId || FREIGHT_NO_VEHICLE;
     consolidated.push({
       grupo: revenueGroup.name,
-      subgrupo: 'Frete, descontos e ajustes',
-      conta: null,
+      subgrupo: SALE_ADJUSTMENT_LABELS.freight,
+      conta: row.vehicleId
+        ? freightVehicleLabel({ type: row.vehicleType, plate: row.vehiclePlate })
+        : 'Sem veículo',
       groupId: revenueGroup.id,
-      subgroupId: 'sale-adjustments',
-      categoryId: 'sale-adjustments',
+      subgroupId: 'sale-freight',
+      categoryId: `sale-freight:${vehicleKey}`,
       mes: row.month,
-      valor: adjustment,
+      valor,
       categoryType: 'REVENUE',
     });
   });
 }
+
+const FREIGHT_NO_VEHICLE = 'none';
+
+const SALE_ADJUSTMENT_LABELS = {
+  freight: 'Frete',
+  discounts: 'Descontos',
+  adjustments: 'Ajustes e arredondamentos',
+};
+const SALE_ADJUSTMENT_KEYS = Object.keys(SALE_ADJUSTMENT_LABELS);
 
 export const dreComparativeService = {
   resolvePeriod,
@@ -673,9 +741,13 @@ function resolveDrillScope(query, revenueGroup) {
         ? subgroupId.replace('sale-cat:', '')
         : categoryId?.startsWith('sale-cat:')
           ? categoryId.replace('sale-cat:', '')
-          : subgroupId === 'sale-adjustments' || categoryId === 'sale-adjustments'
-            ? 'adjustments'
-            : null,
+          : SALE_ADJUSTMENT_KEYS.find(
+              (key) => subgroupId === `sale-${key}` || categoryId === `sale-${key}`,
+            ) ?? null,
+      // Conta de um veículo dentro do Frete: "sale-freight:<id>" ou "sale-freight:none"
+      freightVehicleId: categoryId?.startsWith('sale-freight:')
+        ? categoryId.replace('sale-freight:', '')
+        : undefined,
     };
   }
 
@@ -957,7 +1029,33 @@ async function fetchSalesDrillItems({
       )`
     : Prisma.empty;
 
-  if (saleCategoryId === 'adjustments') {
+  if (SALE_ADJUSTMENT_KEYS.includes(saleCategoryId)) {
+    // Mesma conta do consolidado: total = itens - desconto + frete (+ arredondamento)
+    const itemsSql = Prisma.sql`COALESCE((SELECT SUM(si.total) FROM "SaleItem" si WHERE si."saleId" = s.id), 0)`;
+    const amountSql = {
+      freight: Prisma.sql`s.freight`,
+      discounts: Prisma.sql`(-s.discount)`,
+      adjustments: Prisma.sql`(s.total - ${itemsSql} - s.freight + s.discount)`,
+    }[saleCategoryId];
+    const description = {
+      freight: 'Frete cobrado no pedido',
+      discounts: 'Desconto concedido no pedido',
+      adjustments: 'Arredondamento entre itens e total do pedido',
+    }[saleCategoryId];
+    // Aqui não há join com produto: a busca é só por cliente, pedido ou placa
+    const saleSearchSql = search
+      ? Prisma.sql`AND (
+          c.name ILIKE ${`%${search}%`}
+          OR s.cod::text ILIKE ${`%${search}%`}
+          OR fv.plate ILIKE ${`%${search.replace(/[^A-Za-z0-9]/g, '')}%`}
+        )`
+      : Prisma.empty;
+    const vehicleSql = scope.freightVehicleId === undefined
+      ? Prisma.empty
+      : scope.freightVehicleId === FREIGHT_NO_VEHICLE
+        ? Prisma.sql`AND s."freightVehicleId" IS NULL`
+        : Prisma.sql`AND s."freightVehicleId" = ${scope.freightVehicleId}`;
+
     const rows = await prisma.$queryRaw`
       SELECT
         s.id,
@@ -965,8 +1063,11 @@ async function fetchSalesDrillItems({
         s.date,
         c.name AS "clientName",
         cc.name AS "costCenterName",
-        (s.total - COALESCE((SELECT SUM(si.total) FROM "SaleItem" si WHERE si."saleId" = s.id), 0))::float AS amount
+        fv.type::text AS "vehicleType",
+        fv.plate AS "vehiclePlate",
+        ${amountSql}::float AS amount
       FROM "Sale" s
+      LEFT JOIN "FreightVehicle" fv ON fv.id = s."freightVehicleId" AND fv."companyId" = s."companyId"
       INNER JOIN "SaleStatus" ss ON ss.id = s."statusId"
       INNER JOIN "Client" c ON c.id = s."clientId"
       LEFT JOIN "CostCenter" cc ON cc.id = s."costCenterId" AND cc."companyId" = s."companyId"
@@ -974,9 +1075,10 @@ async function fetchSalesDrillItems({
         AND s.date >= ${start}
         AND s.date <= ${end}
         AND UPPER(ss.name) NOT LIKE '%CANCELAD%'
-        AND ABS(s.total - COALESCE((SELECT SUM(si.total) FROM "SaleItem" si WHERE si."saleId" = s.id), 0)) > 0.009
+        AND ABS(${amountSql}) > 0.009
+        ${vehicleSql}
         ${costCenterSql}
-        ${searchSql}
+        ${saleSearchSql}
       ORDER BY s.date DESC
     `;
 
@@ -989,10 +1091,12 @@ async function fetchSalesDrillItems({
       supplier: null,
       client: s.clientName,
       grupo: revenueGroup.name,
-      subgrupo: 'Frete, descontos e ajustes',
-      conta: null,
+      subgrupo: SALE_ADJUSTMENT_LABELS[saleCategoryId],
+      conta: saleCategoryId === 'freight'
+        ? (s.vehiclePlate ? freightVehicleLabel({ type: s.vehicleType, plate: s.vehiclePlate }) : 'Sem veículo')
+        : null,
       costCenter: s.costCenterName || null,
-      description: 'Ajuste de frete, desconto ou arredondamento',
+      description,
       user: null,
       amount: round2(s.amount),
     }));

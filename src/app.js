@@ -10,6 +10,7 @@ import { API_RATE_LIMIT_WINDOW_MS, resolveApiRateLimitMax } from './config/apiRa
 import authRoutes from './modules/auth/auth.routes.js'
 import companyRoutes from './modules/company/company.routes.js'
 import clientRoutes from './modules/client/client.routes.js'
+import freightVehicleRoutes from './modules/freightVehicles/freightVehicle.routes.js'
 import clientCreditRoutes from './modules/clientCredit/clientCredit.routes.js'
 import categoryProduct from './modules/products/category/category.routes.js'
 import supplierProduct from './modules/products/supplier/supplier.routes.js'
@@ -153,6 +154,7 @@ app.use('/api/products/product-tax', productTax)
 app.use('/api/products/stock-movement', stockMovement)
 app.use('/api/financial', financialRoutes)
 app.use('/api/cost-centers', costCenterRoutes)
+app.use('/api/freight-vehicles', freightVehicleRoutes)
 app.use('/api/reports', reportRoutes)
 app.use('/api/users', userRoutes)
 app.use('/api/permissions', permissionRoutes)

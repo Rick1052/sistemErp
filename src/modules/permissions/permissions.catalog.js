@@ -59,6 +59,7 @@ export const PERMISSION_BLOCKS = [
       { key: 'tags', label: 'Tags', description: 'Etiquetas de classificação', actions: ['view', 'manage', 'delete'] },
       { key: 'warehouses', label: 'Depósitos', description: 'Locais de estoque', actions: ['view', 'manage', 'delete'] },
       { key: 'stock', label: 'Estoque e Movimentações', description: 'Saldos, entradas, saídas e ajustes', actions: ['view', 'manage'] },
+      { key: 'freightVehicles', label: 'Veículos de Frete', description: 'Carretas, caminhões e placas usados nas entregas', actions: ['view', 'manage'] },
     ],
   },
   {

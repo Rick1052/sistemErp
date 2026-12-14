@@ -138,6 +138,7 @@ model Company {
   paymentMethods      PaymentMethod[]
   financialCategories FinancialCategory[]
   costCenters         CostCenter[]
+  freightVehicles     FreightVehicle[]
   financialRecords    FinancialRecord[]
   clientCredits       ClientCredit[]
   standaloneReceipts  StandaloneReceipt[]
@@ -203,6 +204,7 @@ model CompanySequence {
   paymentMethodSeq     Int @default(0)
   financialCategorySeq Int @default(0)
   costCenterSeq        Int @default(0)
+  freightVehicleSeq    Int @default(0)
   financialRecordSeq   Int @default(0)
   clientCreditSeq      Int @default(0)
   standaloneReceiptSeq Int @default(0)
@@ -620,6 +622,10 @@ model Sale {
 
   costCenterId String?
   costCenter   CostCenter? @relation(fields: [companyId, costCenterId], references: [companyId, id], onDelete: Restrict, onUpdate: Cascade)
+
+  /// Veículo que fez a entrega. Abre a linha de Frete da DRE por veículo.
+  freightVehicleId String?
+  freightVehicle   FreightVehicle? @relation(fields: [companyId, freightVehicleId], references: [companyId, id], onDelete: Restrict, onUpdate: Cascade)
   
   // Cheque fields no pedido (para posterior faturamento)
   chequeNumber     String?
@@ -653,6 +659,7 @@ model Sale {
   @@unique([companyId, clientRequestId])
   @@index([companyId])
   @@index([companyId, costCenterId])
+  @@index([companyId, freightVehicleId])
   // Relatórios e listas de vendas filtram por empresa+período
   @@index([companyId, date])
 }
@@ -828,6 +835,41 @@ model CostCenter {
   @@unique([companyId, cod])
   @@unique([companyId, normalizedName])
   // Necessário para as FKs compostas que também garantem igualdade de tenant.
+  @@unique([companyId, id])
+  @@index([companyId, status])
+}
+
+enum FreightVehicleType {
+  CARRETA
+  CAMINHAO
+  TRUCK
+  TOCO
+  BITREM
+  VAN
+  UTILITARIO
+  OUTRO
+}
+
+/// Veículos usados nas entregas (frete). Só são inativados, nunca excluídos,
+/// para preservar o histórico dos pedidos.
+model FreightVehicle {
+  id          String             @id @default(uuid())
+  cod         Int
+  companyId   String
+  company     Company            @relation(fields: [companyId], references: [id])
+  type        FreightVehicleType
+  /// Placa normalizada: maiúsculas, sem traço nem espaço (ex.: ABC1D23)
+  plate       String
+  description String?
+  status      Status             @default(ACTIVE)
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+
+  sales Sale[]
+
+  @@unique([companyId, cod])
+  @@unique([companyId, plate])
+  // Necessário para a FK composta do pedido, que garante a mesma empresa.
   @@unique([companyId, id])
   @@index([companyId, status])
 }

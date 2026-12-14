@@ -31,6 +31,8 @@ export const createSaleSchema = z.object({
   statusId: robustUUID(true),
   paymentMethodId: robustUUID(false),
   costCenterId: nullableUUID,
+  // Veículo que fez a entrega (abre o Frete da DRE por veículo). null = sem veículo
+  freightVehicleId: nullableUUID,
   // Chave de idempotência: retry do mesmo formulário não duplica o pedido
   clientRequestId: z.string().uuid().optional(),
   // Sem z.coerce.date(): ele converteria "YYYY-MM-DD" em 00:00 UTC (= dia anterior no

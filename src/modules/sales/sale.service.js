@@ -11,6 +11,7 @@ import {
   assertCostCenterBelongsToCompany,
   resolveCostCenterScope,
 } from '../costCenters/costCenter.service.js';
+import { assertFreightVehicleBelongsToCompany } from '../freightVehicles/freightVehicle.service.js';
 
 /** Meio centavo: tolerância nas comparações de valores monetários */
 const EPSILON = 0.005;
@@ -296,7 +297,7 @@ export const saleService = {
     ])];
     const itemProductIds = [...new Set(items.map((item) => item.productId))];
 
-    const [existingByKey, saleStatus, warehouse, client, paymentMethodsList, , chequeCustomer, productsList] = await Promise.all([
+    const [existingByKey, saleStatus, warehouse, client, paymentMethodsList, , , chequeCustomer, productsList] = await Promise.all([
       clientRequestId
         ? prisma.sale.findFirst({ where: { companyId, clientRequestId }, select: { id: true } })
         : Promise.resolve(null),
@@ -309,6 +310,7 @@ export const saleService = {
         ? prisma.paymentMethod.findMany({ where: { id: { in: installmentPmIds }, companyId } })
         : Promise.resolve([]),
       assertCostCenterBelongsToCompany(prisma, companyId, saleData.costCenterId, { requireActive: true }),
+      assertFreightVehicleBelongsToCompany(prisma, companyId, saleData.freightVehicleId, { requireActive: true }),
       chequeCustomerId
         ? prisma.client.findFirst({ where: { id: chequeCustomerId, companyId }, select: { id: true } })
         : Promise.resolve(null),
@@ -584,6 +586,14 @@ export const saleService = {
         const costCenterChanged = nextCostCenterId !== oldSale.costCenterId;
         if (costCenterChanged && nextCostCenterId) {
           await assertCostCenterBelongsToCompany(tx, companyId, nextCostCenterId, { requireActive: true });
+        }
+
+        // Veículo de frete: só valida quando muda (veículo inativado continua valendo nos pedidos antigos)
+        if (
+          saleData.freightVehicleId &&
+          saleData.freightVehicleId !== oldSale.freightVehicleId
+        ) {
+          await assertFreightVehicleBelongsToCompany(tx, companyId, saleData.freightVehicleId, { requireActive: true });
         }
 
         const installmentMethodIds = [...new Set([

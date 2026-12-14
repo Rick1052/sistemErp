@@ -22,6 +22,7 @@ const sequenceMap = {
     paymentMethod: 'paymentMethodSeq',
     financialCategory: 'financialCategorySeq',
     costCenter: 'costCenterSeq',
+    freightVehicle: 'freightVehicleSeq',
     financialRecord: 'financialRecordSeq',
     clientCredit: 'clientCreditSeq',
     standaloneReceipt: 'standaloneReceiptSeq',
