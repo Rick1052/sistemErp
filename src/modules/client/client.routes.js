@@ -1,8 +1,8 @@
 import express from 'express';
-import { 
-    createController, 
-    listController, 
-    getByIdController, 
+import {
+    createController,
+    listController,
+    getByIdController,
     deleteControler,
     updateController,
     deleteManyController
@@ -17,47 +17,51 @@ import { requireAnyPermission, requirePermission } from '../../middleware/requir
 
 const router = express.Router();
 
+// Autenticação e empresa PRIMEIRO: é o requireCompany que popula `req.access`.
+// Se a checagem de permissão rodar antes, `req.access` está vazio e ela sempre passa.
+router.use(authMiddleware, requireCompany);
+
+// Leitura é usada por várias telas (vendas, orçamentos, financeiro, relatórios)
+const CAN_READ_CLIENTS = [
+    'clients.view',
+    'sales.view',
+    'budgets.view',
+    'receivables.view',
+    'payables.view',
+    'reports.sales.view',
+    'reports.commercial.view',
+    'reports.cheques.view',
+];
+
 router.post(
-    "/", requirePermission('clients.manage'), 
-    authMiddleware, 
-    requireCompany,
+    "/", requirePermission('clients.manage'),
     validate(createClientSchema),
     createController
 );
 
 router.get(
-    "/", requireAnyPermission('clients.view', 'sales.view', 'budgets.view', 'receivables.view'), 
-    authMiddleware, 
-    requireCompany,
+    "/", requireAnyPermission(...CAN_READ_CLIENTS),
     listController
 );
 
 router.get(
-    "/:id", requireAnyPermission('clients.view', 'sales.view', 'budgets.view', 'receivables.view'), 
-    authMiddleware, 
-    requireCompany,
+    "/:id", requireAnyPermission(...CAN_READ_CLIENTS),
     getByIdController
 );
 
 router.put(
     "/:id", requirePermission('clients.manage'),
-    authMiddleware,
-    requireCompany,
     validate(updateClientSchema),
     updateController
 )
 
 router.delete(
     "/:id", requirePermission('clients.delete'),
-    authMiddleware, 
-    requireCompany,
     deleteControler
 )
 
 router.delete(
     "/", requirePermission('clients.delete'),
-    authMiddleware,
-    requireCompany,
     deleteManyController
 )
 

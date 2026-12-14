@@ -9,25 +9,23 @@ import { requireAnyPermission, requirePermission } from '../../../middleware/req
 
 const router = express.Router();
 
+// Autenticação e empresa PRIMEIRO: é o requireCompany que popula `req.access`.
+// Se a checagem de permissão rodar antes, `req.access` está vazio e ela sempre passa.
+router.use(authMiddleware, requireCompany);
+
 router.post(
     '/', requirePermission('products.manage'),
-    authMiddleware,
-    requireCompany,
     validate(createProductTaxSchema),
     createController
 )
 
 router.get(
     '/:productId', requireAnyPermission('products.view', 'sales.view'),
-    authMiddleware,
-    requireCompany,
     getByProductIdController
 )
 
 router.put(
     '/:productId', requirePermission('products.manage'),
-    authMiddleware,
-    requireCompany,
     validate(updateProductTaxSchema),
     updateController
 )

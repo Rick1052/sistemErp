@@ -19,12 +19,12 @@ router.post(
 )
 
 router.get(
-    '/', requireAnyPermission('products.view', 'sales.view', 'budgets.view', 'stock.view'),
+    '/', requireAnyPermission('products.view', 'sales.view', 'budgets.view', 'stock.view', 'reports.commercial.view', 'reports.products.view'),
     getAllController
 )
 
 router.get(
-    '/:id', requireAnyPermission('products.view', 'sales.view', 'budgets.view', 'stock.view'),
+    '/:id', requireAnyPermission('products.view', 'sales.view', 'budgets.view', 'stock.view', 'reports.commercial.view', 'reports.products.view'),
     getByIdController
 )
 
