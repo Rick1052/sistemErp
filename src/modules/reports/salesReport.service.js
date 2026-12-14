@@ -277,6 +277,123 @@ export const salesReportService = {
     return { data, totals, periodView };
   },
 
+  /**
+   * Produtos retirados por um cliente: quantidade e unidade de medida de cada
+   * produto, no total do período, mês a mês e venda a venda. Uma consulta só
+   * (itens das vendas filtradas) e a agregação em memória — evita 3 round-trips
+   * até o banco remoto.
+   */
+  async getClientProducts(companyId, filters) {
+    if (!filters.clientId) return null;
+
+    const { start, end } = resolveDateRange(filters);
+    const whereSql = buildSaleFilters(companyId, { start, end, ...filters });
+
+    const rows = await prisma.$queryRaw`
+      SELECT
+        s.id AS "saleId",
+        s.cod AS "saleCod",
+        s.date AS "saleDate",
+        s.total::float AS "saleTotal",
+        ss.name AS "statusName",
+        ss.color AS "statusColor",
+        TO_CHAR(DATE_TRUNC('month', s.date), 'MM/YYYY') AS period,
+        DATE_TRUNC('month', s.date) AS "periodSort",
+        p.id AS "productId",
+        p.code AS "productCode",
+        p.description AS "productDescription",
+        COALESCE(NULLIF(TRIM(p.unit), ''), 'UN') AS unit,
+        si.quantity::int AS quantity,
+        si.total::float AS "itemTotal"
+      FROM "Sale" s
+      INNER JOIN "SaleStatus" ss ON ss.id = s."statusId"
+      INNER JOIN "SaleItem" si ON si."saleId" = s.id
+      INNER JOIN "Product" p ON p.id = si."productId"
+      WHERE ${whereSql}
+      ORDER BY s.date DESC, s.cod DESC, p.description ASC
+    `;
+
+    const productKey = (r) => `${r.productId}`;
+    const addTo = (map, key, base, r) => {
+      const cur = map.get(key) ?? { ...base, quantity: 0, total: 0 };
+      cur.quantity += toNumber(r.quantity);
+      cur.total = round2(cur.total + toNumber(r.itemTotal));
+      map.set(key, cur);
+    };
+    const productBase = (r) => ({
+      productId: r.productId,
+      code: r.productCode,
+      description: r.productDescription,
+      unit: r.unit,
+    });
+    const byUnit = (items) => {
+      const m = new Map();
+      for (const it of items) {
+        const cur = m.get(it.unit) ?? { unit: it.unit, quantity: 0, total: 0 };
+        cur.quantity += it.quantity;
+        cur.total = round2(cur.total + it.total);
+        m.set(it.unit, cur);
+      }
+      return [...m.values()].sort((a, b) => a.unit.localeCompare(b.unit));
+    };
+    const sortProducts = (a, b) => b.quantity - a.quantity || a.description.localeCompare(b.description);
+
+    const totalMap = new Map();
+    const monthMap = new Map(); // period -> { sort, products: Map }
+    const saleMap = new Map(); // saleId -> sale
+
+    for (const r of rows) {
+      addTo(totalMap, productKey(r), productBase(r), r);
+
+      const month = monthMap.get(r.period) ?? {
+        period: r.period,
+        sort: new Date(r.periodSort).getTime(),
+        sales: new Set(),
+        products: new Map(),
+      };
+      month.sales.add(r.saleId);
+      addTo(month.products, productKey(r), productBase(r), r);
+      monthMap.set(r.period, month);
+
+      const sale = saleMap.get(r.saleId) ?? {
+        id: r.saleId,
+        cod: toNumber(r.saleCod),
+        date: r.saleDate,
+        total: round2(r.saleTotal),
+        status: { name: r.statusName, color: r.statusColor },
+        items: new Map(),
+      };
+      addTo(sale.items, productKey(r), productBase(r), r);
+      saleMap.set(r.saleId, sale);
+    }
+
+    const totalProducts = [...totalMap.values()].sort(sortProducts);
+
+    const monthly = [...monthMap.values()]
+      .sort((a, b) => a.sort - b.sort)
+      .map((m) => {
+        const products = [...m.products.values()].sort(sortProducts);
+        return {
+          period: m.period,
+          salesCount: m.sales.size,
+          products,
+          totalsByUnit: byUnit(products),
+        };
+      });
+
+    const bySale = [...saleMap.values()].map((s) => {
+      const items = [...s.items.values()].sort(sortProducts);
+      return { ...s, items, totalsByUnit: byUnit(items) };
+    });
+
+    return {
+      salesCount: saleMap.size,
+      total: { products: totalProducts, totalsByUnit: byUnit(totalProducts) },
+      monthly,
+      bySale,
+    };
+  },
+
   async getFullReport(companyId, query = {}) {
     const section = query.section || 'all';
     const page = Number(query.page) || 1;
@@ -314,6 +431,10 @@ export const salesReportService = {
 
     if (section === 'all' || section === 'by-period') {
       result.salesByPeriod = await this.getSalesByPeriod(companyId, filters, periodView);
+    }
+
+    if ((section === 'all' || section === 'by-client') && filters.clientId) {
+      result.clientProducts = await this.getClientProducts(companyId, filters);
     }
 
     return result;
