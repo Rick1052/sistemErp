@@ -163,6 +163,7 @@ export const clientCreditService = {
     amount,
     saleId = null,
     financialRecordId = null,
+    financialRecordPaymentId = null,
     userId = null,
     note = null,
   }, txExternal = null) {
@@ -181,6 +182,7 @@ export const clientCreditService = {
         type: 'USAGE',
         saleId,
         financialRecordId,
+        financialRecordPaymentId,
         userId,
         note,
       });

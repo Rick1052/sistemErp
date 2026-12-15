@@ -121,17 +121,21 @@ export const financialRecordController = {
     await cacheBumpVersion({ companyId: req.companyId, resource: 'bankStatement' });
 
     const creditGenerated = Number(record.creditGenerated || 0);
-    if (creditGenerated > 0) {
+    const creditUsed = Number(record.creditUsed || 0);
+    if (creditGenerated > 0 || creditUsed > 0) {
       // O saldo do cliente mudou: a listagem de clientes mostra crédito em conta
       await cacheBumpVersion({ companyId: req.companyId, resource: 'clients' });
     }
 
+    const parts = [];
+    if (creditUsed > 0) parts.push(`Utilizado ${formatBRL(creditUsed)} de crédito em conta do cliente.`);
+    if (creditGenerated > 0) parts.push(`Gerado crédito em conta de ${formatBRL(creditGenerated)} para o cliente.`);
+
     res.json({
-      message: creditGenerated > 0
-        ? `Título baixado. Gerado crédito em conta de ${formatBRL(creditGenerated)} para o cliente.`
-        : 'Título baixado com sucesso',
+      message: parts.length ? `Título baixado. ${parts.join(' ')}` : 'Título baixado com sucesso',
       record,
       creditGenerated,
+      creditUsed,
     });
   }),
 

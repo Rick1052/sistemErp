@@ -1028,8 +1028,10 @@ model FinancialRecordPayment {
   /// Parte do valor recebido que foi aplicada no título (nunca ultrapassa o saldo em aberto)
   amount          Decimal       @db.Decimal(15, 2)
   /// Excedente recebido nesta baixa que virou crédito em conta do cliente.
-  /// O valor que entrou no banco é sempre amount + creditGenerated.
+  /// O valor que entrou no banco é amount - creditUsed + creditGenerated.
   creditGenerated Decimal       @default(0) @db.Decimal(15, 2)
+  /// Parte de `amount` que foi paga com crédito em conta do cliente (não passa pelo banco).
+  creditUsed     Decimal       @default(0) @db.Decimal(15, 2)
   paymentDate     DateTime      @default(now())
   bankAccountId   String
   bankAccount     BankAccount   @relation(fields: [bankAccountId], references: [id])

@@ -340,13 +340,19 @@ export const financialRecordService = {
    * Regra 1 do crédito em conta: se o valor recebido for MAIOR que o saldo em aberto
    * de um título a receber com cliente identificado, o título é quitado pelo que falta
    * e o excedente vira crédito em conta do cliente — tudo na mesma transação.
+   *
+   * Uso de crédito: em títulos a receber, `creditAmount` abate (parte d)o saldo em
+   * aberto com o crédito em conta do cliente do título. Essa parte não passa pelo
+   * banco. `amountPaid` passa a ser só o valor recebido em dinheiro e, se não for
+   * informado, cobre o que o crédito não cobriu.
    */
   async pay(companyId, id, paymentData) {
     const {
-      bankAccountId,
+      bankAccountId: bankAccountIdInput,
       paymentDate,
       amountPaid,
-      paymentMethodId,
+      creditAmount: creditAmountInput,
+      paymentMethodId: paymentMethodIdInput,
       note,
       chequeNumber,
       chequeOwner,
@@ -365,6 +371,48 @@ export const financialRecordService = {
       if (record.status === 'PAID') throw new AppError('Título já está pago', 400);
       if (record.status === 'CANCELLED') throw new AppError('Título está cancelado', 400);
 
+      const isRevenue = record.type === 'RECEIVABLE';
+      const creditClientId = record.clientId || record.sale?.clientId || null;
+
+      const totalAmount = Number(record.amount);
+      const alreadyPaid = Number(record.paidAmount ?? 0);
+      const remaining = round2(totalAmount - alreadyPaid);
+
+      // Crédito em conta do cliente usado nesta baixa (só contas a receber)
+      const creditToUse = round2(creditAmountInput ?? 0);
+      if (!Number.isFinite(creditToUse) || creditToUse < 0) {
+        throw new AppError('Valor de crédito a utilizar inválido', 400);
+      }
+      if (creditToUse > EPSILON) {
+        if (!isRevenue) {
+          throw new AppError('Crédito em conta só pode ser usado na baixa de contas a receber', 400);
+        }
+        if (!creditClientId) {
+          throw new AppError('Vincule um cliente ao título para usar crédito em conta na baixa', 400);
+        }
+        if (creditToUse > remaining + EPSILON) {
+          throw new AppError(
+            `O crédito a utilizar (${formatBRL(creditToUse)}) não pode ser maior que o saldo em aberto do título (${formatBRL(remaining)})`,
+            400,
+          );
+        }
+      }
+
+      // Valor recebido em dinheiro (entra no banco). Sem valor informado, cobre o que o crédito não cobriu.
+      const cashAmount = round2(amountPaid ?? (remaining - creditToUse));
+      if (!Number.isFinite(cashAmount) || cashAmount < 0) {
+        throw new AppError('Valor da baixa inválido', 400);
+      }
+      const amountToUse = round2(cashAmount + creditToUse);
+      if (amountToUse <= EPSILON) {
+        throw new AppError('Valor da baixa inválido', 400);
+      }
+      const hasCash = cashAmount > EPSILON;
+
+      // Baixa só com crédito não movimenta banco: aceita a conta/forma do próprio título
+      const bankAccountId = bankAccountIdInput || (!hasCash ? record.bankAccountId : null);
+      const paymentMethodId = paymentMethodIdInput || (!hasCash ? record.paymentMethodId : null);
+
       if (!bankAccountId) throw new AppError('Conta bancária é obrigatória', 400);
       if (!paymentMethodId) throw new AppError('Forma de pagamento é obrigatória', 400);
 
@@ -375,19 +423,8 @@ export const financialRecordService = {
       if (!validBankAccount) throw new AppError('Conta bancária não pertence à empresa atual', 400);
       if (!validPaymentMethod) throw new AppError('Forma de pagamento não pertence à empresa atual', 400);
 
-      const totalAmount = Number(record.amount);
-      const alreadyPaid = Number(record.paidAmount ?? 0);
-      const remaining = round2(totalAmount - alreadyPaid);
-
-      const amountToUseRaw = amountPaid ?? remaining;
-      const amountToUse = round2(amountToUseRaw);
-      if (!Number.isFinite(amountToUse) || amountToUse <= 0) {
-        throw new AppError('Valor da baixa inválido', 400);
-      }
-
       // Recebimento acima do saldo em aberto: a diferença vira crédito do cliente.
-      const isRevenue = record.type === 'RECEIVABLE';
-      const creditClientId = record.clientId || record.sale?.clientId || null;
+      // Como o crédito usado nunca passa do saldo em aberto, o excedente sai sempre do dinheiro.
       let appliedAmount = amountToUse;
       let creditAmount = 0;
 
@@ -408,49 +445,71 @@ export const financialRecordService = {
       const pDate = parseDateInput(paymentDate);
       if (isNaN(pDate.getTime())) throw new AppError('Data de baixa inválida', 400);
 
-      // 1. Criar a baixa (pagamento). `amount` é o que entrou no título;
-      //    `creditGenerated` é o excedente — juntos são o valor que entrou no banco.
+      // 1. Criar a baixa (pagamento). `amount` é o que entrou no título (dinheiro +
+      //    crédito usado); `creditUsed` é a parte paga com crédito do cliente e
+      //    `creditGenerated` o excedente. Entrou no banco: amount - creditUsed + creditGenerated.
+      const creditNote = creditToUse > EPSILON
+        ? `Crédito em conta utilizado: ${formatBRL(creditToUse)}`
+        : null;
       const payment = await tx.financialRecordPayment.create({
         data: {
           companyId,
           financialRecordId: id,
           amount: appliedAmount,
           creditGenerated: creditAmount,
+          creditUsed: creditToUse,
           paymentDate: pDate,
           bankAccountId,
           paymentMethodId,
-          note: note ?? null,
+          note: [note, creditNote].filter(Boolean).join(' • ') || null,
         },
       });
 
-      // 2. Buscar/Atualizar a Conta Bancária
-      const bankAccount = validBankAccount;
-      if (!bankAccount) throw new AppError('Conta bancária não encontrada', 404);
+      // 2/3. Banco e extrato só recebem o que foi pago em dinheiro
+      if (hasCash) {
+        const bankAccount = validBankAccount;
+        if (!bankAccount) throw new AppError('Conta bancária não encontrada', 404);
 
-      const balanceChange = isRevenue ? amountToUse : -amountToUse;
-      const newBalance = Number(bankAccount.currentBalance) + Number(balanceChange);
+        const balanceChange = isRevenue ? cashAmount : -cashAmount;
+        const newBalance = Number(bankAccount.currentBalance) + Number(balanceChange);
 
-      await tx.bankAccount.update({
-        where: { id: bankAccountId },
-        data: { currentBalance: newBalance },
-      });
+        await tx.bankAccount.update({
+          where: { id: bankAccountId },
+          data: { currentBalance: newBalance },
+        });
 
-      // 3. Gerar Transação Bancária (Extrato) — sempre pelo valor total recebido
-      await tx.bankTransaction.create({
-        data: {
+        const cashApplied = round2(appliedAmount - creditToUse);
+        await tx.bankTransaction.create({
+          data: {
+            companyId,
+            bankAccountId,
+            financialRecordId: id,
+            financialRecordPaymentId: payment.id,
+            type: isRevenue ? 'CREDIT' : 'DEBIT',
+            amount: cashAmount,
+            date: pDate,
+            description: creditAmount > 0
+              ? `Baixa (${cashApplied.toFixed(2)}) + crédito em conta (${creditAmount.toFixed(2)}): ${record.description}`
+              : `Baixa (${cashApplied.toFixed(2)}): ${record.description}`,
+            balanceAfter: newBalance,
+          },
+        });
+      }
+
+      // 3.0 Parte paga com crédito em conta do cliente: consome o saldo dele.
+      //     Falha (e desfaz tudo) se o saldo não cobrir — nunca fica negativo.
+      if (creditToUse > EPSILON) {
+        await clientCreditService.utilizarCredito({
           companyId,
-          bankAccountId,
-          financialRecordId: id,
+          clientId: creditClientId,
+          amount: creditToUse,
+          saleId: record.sale?.clientId === creditClientId ? record.saleId : null,
+          financialRecordId: record.id,
           financialRecordPaymentId: payment.id,
-          type: isRevenue ? 'CREDIT' : 'DEBIT',
-          amount: amountToUse,
-          date: pDate,
-          description: creditAmount > 0
-            ? `Baixa (${appliedAmount.toFixed(2)}) + crédito em conta (${creditAmount.toFixed(2)}): ${record.description}`
-            : `Baixa (${appliedAmount.toFixed(2)}): ${record.description}`,
-          balanceAfter: newBalance,
-        },
-      });
+          userId: paymentData.userId || null,
+          note: `Crédito utilizado na baixa do título #${record.cod} (${record.description})`,
+        }, tx);
+      }
 
       // 3.1 Excedente vira crédito do cliente (Regra 1)
       if (creditAmount > 0) {
@@ -468,6 +527,7 @@ export const financialRecordService = {
       }
 
       // 4. Atualizar o título (paidAmount/status/paymentDate e campos de cheque)
+      //    (`bankAccountId`/`paymentMethodId` já caem no do título quando a baixa é só crédito)
       const newPaidAmount = round2(alreadyPaid + appliedAmount);
       const isFullyPaid = newPaidAmount >= totalAmount - EPSILON;
 
@@ -490,7 +550,7 @@ export const financialRecordService = {
       });
 
       // `creditGenerated` deixa o controller/UI avisarem que sobrou saldo para o cliente
-      return { ...updatedRecord, creditGenerated: creditAmount };
+      return { ...updatedRecord, creditGenerated: creditAmount, creditUsed: creditToUse };
     }, { timeout: 30000 });
   },
 
@@ -555,14 +615,28 @@ export const financialRecordService = {
           where: { financialRecordPaymentId: payment.id },
         });
 
-        // 2. Retirar o crédito que esta baixa tinha gerado, antes de apagá-la
+        // 2. Desfazer o crédito que esta baixa tinha gerado/usado, antes de apagá-la
         //    (as movimentações referenciam a baixa).
         const creditGerado = round2(payment.creditGenerated ?? 0);
-        if (creditGerado > EPSILON) {
+        const creditUsado = round2(payment.creditUsed ?? 0);
+        if (creditGerado > EPSILON || creditUsado > EPSILON) {
           await tx.clientCredit.updateMany({
             where: { financialRecordPaymentId: payment.id },
             data: { financialRecordPaymentId: null },
           });
+        }
+        if (creditUsado > EPSILON) {
+          // Crédito usado para pagar o título volta para o cliente
+          await clientCreditService.estornarMovimentacao({
+            companyId,
+            clientId: creditClientId,
+            amount: creditUsado,
+            financialRecordId: record.id,
+            userId,
+            note: `Estorno da baixa do título #${record.cod}: crédito utilizado devolvido ao cliente`,
+          }, tx);
+        }
+        if (creditGerado > EPSILON) {
           await clientCreditService.estornarMovimentacao({
             companyId,
             clientId: creditClientId,
@@ -573,13 +647,13 @@ export const financialRecordService = {
           }, tx);
         }
 
-        // 3. Devolver o saldo bancário: entrou o valor da baixa + o excedente que
-        //    virou crédito, então o estorno tira os dois.
-        const bankAccount = await tx.bankAccount.findFirst({
-          where: { id: payment.bankAccountId, companyId },
-        });
+        // 3. Devolver o saldo bancário: entrou o valor da baixa (menos a parte paga
+        //    com crédito) + o excedente que virou crédito, então o estorno tira isso.
+        const valor = round2(Number(payment.amount) - creditUsado + creditGerado);
+        const bankAccount = valor > EPSILON
+          ? await tx.bankAccount.findFirst({ where: { id: payment.bankAccountId, companyId } })
+          : null;
         if (bankAccount) {
-          const valor = round2(Number(payment.amount) + creditGerado);
           await tx.bankAccount.update({
             where: { id: bankAccount.id },
             data: {
